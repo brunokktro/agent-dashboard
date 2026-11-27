@@ -1,4 +1,5 @@
 /** Typed client for the dashboard backend API. */
+import { backendPath } from "@/lib/backend"
 
 export interface RunRow {
   id: number
@@ -49,7 +50,8 @@ export interface ScheduleJob {
 }
 
 /** Which Run actions the observed ecosystem can perform: triggering delegates
- *  to run-agent.sh / run-scheduled.sh, which the ecosystem owns, not this app. */
+ *  to the ecosystem's runners (run-agent.sh/.py, run-scheduled.sh/.py; Windows
+ *  runs only the .py), which the ecosystem owns, not this app. */
 export interface Capabilities {
   run_agent: boolean
   run_job: boolean
@@ -58,9 +60,9 @@ export interface Capabilities {
 /** Why a Run button is disabled - shown as its tooltip. */
 export const RUNNER_HINT =
   "Disabled: this ecosystem has no runner script. Run " +
-  "`bin/init-ecosystem --runners` to scaffold scripts/run-agent.sh and " +
-  "run-scheduled.sh in your DASHBOARD_AGENTS_DIR (it never overwrites an " +
-  "existing file) - see 'Runner scripts' in the README."
+  "`bin/init-ecosystem --runners` to scaffold scripts/run-agent.sh/.py and " +
+  "run-scheduled.sh/.py in your DASHBOARD_AGENTS_DIR (it never overwrites an " +
+  "existing file; Windows runs only the .py) - see 'Runner scripts' in the README."
 
 export interface Overview {
   agents: AgentSummary[]
@@ -223,17 +225,18 @@ export interface PizzaStatus {
   service: string | null
   protocol_version: number | null
   api_version: string | null
-  web_url: string
+  /** Same-origin proxy path of the Pizza UI; the sidecar's loopback URL is never exposed. */
+  ui_path: string
 }
 
 async function get<T>(path: string): Promise<T> {
-  const r = await fetch(path)
+  const r = await fetch(backendPath(path))
   if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`)
   return r.json()
 }
 
 async function post<T>(path: string, body?: unknown): Promise<T> {
-  const r = await fetch(path, {
+  const r = await fetch(backendPath(path), {
     method: "POST",
     headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,

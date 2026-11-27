@@ -35,6 +35,8 @@ from dashboard.a2a import CANONICAL_SCRIPTS, A2APaths, build_payload, worker_hea
 from dashboard.config import Settings, get_settings
 from dashboard.main import create_app
 
+from .conftest import direct_client
+
 CANONICAL_SRC = Path.home() / ".kiro" / "agents" / "scripts"
 
 pytestmark = pytest.mark.skipif(
@@ -165,7 +167,7 @@ def a2a_env(tmp_path: Path) -> Settings:
 def a2a_client(a2a_env: Settings) -> TestClient:
     app = create_app()
     app.dependency_overrides[get_settings] = lambda: a2a_env
-    return TestClient(app)
+    return direct_client(app)
 
 
 @pytest.fixture()
@@ -401,7 +403,7 @@ def test_missing_canonical_scripts_degrade_explicitly(bare_env: Settings):
     """The one outcome worse than an error is a plausible empty page."""
     app = create_app()
     app.dependency_overrides[get_settings] = lambda: bare_env
-    body = TestClient(app).get("/api/a2a").json()
+    body = direct_client(app).get("/api/a2a").json()
     assert body["available"] is False
     assert len(body["degraded"]) == 2
     assert all("canonical reader not found" in d for d in body["degraded"])

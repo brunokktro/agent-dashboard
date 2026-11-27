@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/sheet"
 import { StatusBadge } from "@/components/shared"
 import { usePageTitle } from "@/lib/title"
+import { backendPath } from "@/lib/backend"
 
 type Facet = "all" | "failing" | "disabled" | "ok"
 
@@ -31,7 +32,7 @@ export default function SupervisorPage() {
   const [cronDraft, setCronDraft] = useState("")
   const editCron = useMutation({
     mutationFn: ({ id, cron }: { id: string; cron: string }) =>
-      fetch(`/api/supervisor/job/${id}/cron`, {
+      fetch(backendPath(`/api/supervisor/job/${id}/cron`), {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ cron }),
       }).then(async (r) => { if (!r.ok) throw new Error((await r.json()).detail); return r.json() }),
@@ -40,7 +41,7 @@ export default function SupervisorPage() {
   })
   const toggle = useMutation({
     mutationFn: (id: string) =>
-      fetch(`/api/supervisor/job/${id}/toggle`, { method: "POST" }).then((r) => r.json()),
+      fetch(backendPath(`/api/supervisor/job/${id}/toggle`), { method: "POST" }).then((r) => r.json()),
     onSuccess: (d) => toast.success(d.enabled ? "Job enabled" : "Job disabled"),
     onError: (e) => toast.error(String(e)),
   })

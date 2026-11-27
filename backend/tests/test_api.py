@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ def test_overview_shape(client):
     assert r.status_code == 200
     body = r.json()
     assert set(body) == {"agents", "metrics", "alerts", "timeline", "schedule",
-                         "chart", "capabilities"}
+                         "chart", "capabilities", "schedule_sync"}
     assert body["metrics"]["total_runs"] == 4
     assert len(body["agents"]) == 2
     assert len(body["chart"]) == 7
@@ -143,15 +144,20 @@ def test_trigger_without_runner_script_is_a_clear_error(client, ecosystem):
     """Regression (field report): fresh clones have no run-agent.sh /
     run-scheduled.sh (they belong to the observed ecosystem, not this repo).
     Triggering must explain that, not crash with an opaque 500."""
+    from .conftest import platform_runner
+
     r = client.post("/api/trigger-agent/alpha-agent")
     assert r.status_code == 503
-    assert "run-agent.sh" in r.json()["detail"]
+    assert platform_runner("run-agent") in r.json()["detail"]
 
     r = client.post("/api/trigger/alpha-agent-morning")
     assert r.status_code == 503
-    assert "run-scheduled.sh" in r.json()["detail"]
+    assert platform_runner("run-scheduled") in r.json()["detail"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason=(
+    "POSIX shell-runner contract (run-agent.sh with ${AGENT_CLI_NAME}); Windows never runs .sh - "
+    "the same env contract for run-agent.py is test_python_runner_receives_cli_name_via_env"))
 def test_trigger_hands_runner_the_cli_name_via_env(client, ecosystem):
     """Regression (field report, same family as the terminal-button bug):
     the Run button passes the FILENAME stem to run-agent.sh - that is the
@@ -191,10 +197,10 @@ def test_diagnose_uses_configured_extra_hints(ecosystem):
     DASHBOARD_EXTRA_HINTS config - the public code stays generic."""
     import sqlite3
 
-    from fastapi.testclient import TestClient
-
     from dashboard.config import Settings, get_settings
     from dashboard.main import create_app
+
+    from .conftest import direct_client
 
     log = ecosystem.log_dir / "alpha-agent-morning.log"
     log.write_text("[2026-08-06 10:00:00] ERROR: corp-sso session expired\n")
@@ -212,7 +218,7 @@ def test_diagnose_uses_configured_extra_hints(ecosystem):
                  extra_hints=[["corp-sso", "Corporate SSO expired - re-authenticate"]])
     app = create_app()
     app.dependency_overrides[get_settings] = lambda: s
-    r = TestClient(app).get(f"/api/runs/{run_id}/diagnose")
+    r = direct_client(app).get(f"/api/runs/{run_id}/diagnose")
     assert r.status_code == 200
     assert "Corporate SSO expired - re-authenticate" in r.json()["hints"]
 
@@ -243,9 +249,10 @@ def test_overview_reports_runner_capabilities(client, ecosystem):
     ecosystem. The UI must know whether they exist so it can disable the
     button instead of offering a click that always 503s."""
     caps = client.get("/api/overview").json()["capabilities"]
-    assert caps == {"run_agent": False, "run_job": False}
+    assert caps == {"run_agent": False, "run_job": False, "schedule_edits_reach_runner": True}
 
-    (ecosystem.agents_dir / "scripts" / "run-agent.sh").write_text("#!/bin/sh\n")
+    from .conftest import platform_runner
+    (ecosystem.agents_dir / "scripts" / platform_runner("run-agent")).write_text("#!/bin/sh\n")
     caps = client.get("/api/overview").json()["capabilities"]
     assert caps["run_agent"] is True and caps["run_job"] is False
 
@@ -253,14 +260,16 @@ def test_overview_reports_runner_capabilities(client, ecosystem):
 def test_supervisor_reports_runner_capabilities(client, ecosystem):
     caps = client.get("/api/supervisor").json()["capabilities"]
     assert caps["run_job"] is False
-    (ecosystem.agents_dir / "scripts" / "run-scheduled.sh").write_text("#!/bin/sh\n")
+    from .conftest import platform_runner
+    (ecosystem.agents_dir / "scripts" / platform_runner("run-scheduled")).write_text("#!/bin/sh\n")
     assert client.get("/api/supervisor").json()["capabilities"]["run_job"] is True
 
 
 def test_agent_detail_reports_runner_capabilities(client, ecosystem):
     caps = client.get("/api/agent/alpha-agent").json()["capabilities"]
     assert caps["run_agent"] is False
-    (ecosystem.agents_dir / "scripts" / "run-agent.sh").write_text("#!/bin/sh\n")
+    from .conftest import platform_runner
+    (ecosystem.agents_dir / "scripts" / platform_runner("run-agent")).write_text("#!/bin/sh\n")
     assert client.get("/api/agent/alpha-agent").json()["capabilities"]["run_agent"] is True
 
 
@@ -363,9 +372,9 @@ def test_spa_cache_policy(tmp_path, monkeypatch):
     keeps pointing at the previous bundle hash, and the user stays on the old
     app after an update - silently defeating the update check. The shell must
     revalidate; fingerprinted assets may be cached forever."""
-    from fastapi.testclient import TestClient
-
     import dashboard.main as main_mod
+
+    from .conftest import direct_client
 
     dist = tmp_path / "dist"
     (dist / "assets").mkdir(parents=True)
@@ -373,7 +382,7 @@ def test_spa_cache_policy(tmp_path, monkeypatch):
     (dist / "assets" / "index-abc123.js").write_text("console.log(1)")
     (dist / "favicon.svg").write_text("<svg/>")
     monkeypatch.setattr(main_mod, "FRONTEND_DIST", dist)
-    c = TestClient(main_mod.create_app())
+    c = direct_client(main_mod.create_app())
 
     assert c.get("/").headers["cache-control"] == "no-cache"
     assert c.get("/agents").headers["cache-control"] == "no-cache"   # SPA route
@@ -482,3 +491,61 @@ def test_fail_alert_acked_subset_still_truncates(client, ecosystem):
     assert alert["message"] == "12 failed run(s) in last 24h (showing latest 10)"
     assert [f["id"] for f in alert["items"]] == ids[2:12]
     assert alert["ids"] == ",".join(map(str, ids[2:]))
+
+
+# --- runner selection by platform (issue #9) --------------------------------
+# Simulated through api._WINDOWS, never os.name: rebinding os.name would also
+# switch pathlib to WindowsPath on this POSIX host. The real Windows behavior is
+# exercised by the Windows CI job (test_child_reaping.py, win32-only tests).
+def _scripts(ecosystem, *names):
+    for n in names:
+        (ecosystem.agents_dir / "scripts" / n).write_text("# fixture\n")
+    return ecosystem.agents_dir / "scripts"
+
+
+def test_windows_selects_python_runner_through_this_interpreter(ecosystem, monkeypatch):
+    from dashboard import api
+    monkeypatch.setattr(api, "_WINDOWS", True)
+    d = _scripts(ecosystem, "run-agent.sh", "run-agent.py", "run-scheduled.py")
+    assert api._runner_command(ecosystem, "agent") == [sys.executable, str(d / "run-agent.py")]
+    assert api._runner_command(ecosystem, "job") == [sys.executable, str(d / "run-scheduled.py")]
+
+
+def test_windows_never_selects_a_shell_runner(client, ecosystem, monkeypatch):
+    """A .sh is not a Win32 program: with only .sh runners present, Windows
+    reports the Run actions unavailable and the 503 names the .py it needs."""
+    from dashboard import api
+    monkeypatch.setattr(api, "_WINDOWS", True)
+    _scripts(ecosystem, "run-agent.sh", "run-scheduled.sh")
+    assert api._runner_command(ecosystem, "agent") is None
+    caps = client.get("/api/overview").json()["capabilities"]
+    assert caps["run_agent"] is False and caps["run_job"] is False
+    r = client.post("/api/trigger-agent/alpha-agent")
+    assert r.status_code == 503
+    detail = r.json()["detail"]
+    assert "run-agent.py" in detail and "never executed" in detail
+    r = client.post("/api/trigger/alpha-agent-morning")
+    assert r.status_code == 503 and "run-scheduled.py" in r.json()["detail"]
+
+
+def test_posix_keeps_the_shell_runner_when_present(ecosystem, monkeypatch):
+    """Existing POSIX ecosystems are unchanged: .sh wins over .py, run directly."""
+    from dashboard import api
+    monkeypatch.setattr(api, "_WINDOWS", False)
+    d = _scripts(ecosystem, "run-agent.sh", "run-agent.py")
+    assert api._runner_command(ecosystem, "agent") == [str(d / "run-agent.sh")]
+
+
+def test_posix_falls_back_to_python_runner(ecosystem, monkeypatch):
+    from dashboard import api
+    monkeypatch.setattr(api, "_WINDOWS", False)
+    d = _scripts(ecosystem, "run-scheduled.py")
+    assert api._runner_command(ecosystem, "job") == [sys.executable, str(d / "run-scheduled.py")]
+    assert api._runner_command(ecosystem, "agent") is None
+
+
+def test_posix_missing_runner_names_both_options(client, monkeypatch):
+    from dashboard import api
+    monkeypatch.setattr(api, "_WINDOWS", False)
+    detail = client.post("/api/trigger-agent/alpha-agent").json()["detail"]
+    assert "run-agent.sh" in detail and "run-agent.py" in detail

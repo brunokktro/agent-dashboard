@@ -22,6 +22,7 @@ const PizzaBotPage = lazy(() => import("@/pages/PizzaBot"))
 import { UpdateCheck } from "@/components/UpdateCheck"
 import { readLastRoute, routeToRestore, writeLastRoute } from "@/lib/lastRoute"
 import { usePageTitle } from "@/lib/title"
+import { currentMount, liveSocketsAvailable } from "@/lib/backend"
 
 /** Any unknown path. Without this an unmatched route renders a blank page - the
  *  worst possible answer, because it is indistinguishable from a crash. Names
@@ -104,6 +105,9 @@ function useLastRoute() {
 function useLiveEvents() {
   const qc = useQueryClient()
   useEffect(() => {
+    // Behind the KiroCrew HTTP proxy there is no WebSocket; React Query's
+    // polling (refetchInterval) keeps every view current without it.
+    if (!liveSocketsAvailable()) return
     let ws: WebSocket | null = null
     let retry = 1000
     let closed = false
@@ -229,7 +233,7 @@ function Shell({ children }: { children: React.ReactNode }) {
 export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
+      <BrowserRouter basename={currentMount().basename || undefined}>
         <Shell>
           <Suspense fallback={<div className="py-16 text-center text-sm text-muted-foreground">Loading page…</div>}>
             <Routes>

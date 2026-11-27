@@ -20,6 +20,8 @@ from dashboard.a2a import LIFECYCLE_SCRIPT, _load_script
 from dashboard.config import Settings, get_settings
 from dashboard.main import create_app
 
+from .conftest import direct_client
+
 CANONICAL_SRC = Path.home() / ".kiro" / "agents" / "scripts"
 REAL_QUEUE = Path.home() / ".kiro" / "agents-state" / "queue"
 REAL_AUDIT = Path.home() / ".kiro" / "agents" / "shared-memory" / "handoffs.jsonl"
@@ -62,7 +64,7 @@ def _env(tmp_path: Path, with_lifecycle: bool) -> Settings:
 def _client(settings: Settings) -> TestClient:
     app = create_app()
     app.dependency_overrides[get_settings] = lambda: settings
-    return TestClient(app)
+    return direct_client(app)
 
 
 def _seed(s: Settings, ident: str, a2a: bool = True, state: str = "pending") -> Path:

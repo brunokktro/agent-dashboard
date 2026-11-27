@@ -2,12 +2,14 @@
 # init-ecosystem - make the Run buttons work, and keep the dashboard running.
 #
 # The dashboard OBSERVES an ecosystem, it never fabricates one. This script is
-# the explicit, opt-in exception: you ask for it, and it writes the two runner
+# the explicit, opt-in exception: you ask for it, and it writes the runner
 # scripts the Run buttons delegate to, plus (optionally) a service unit so the
-# dashboard survives a reboot.
+# dashboard survives a reboot. Runners come in two families, both written:
+# run-agent.sh/run-scheduled.sh (POSIX shell) and run-agent.py/run-scheduled.py
+# (stdlib Python - what Windows runs, and the POSIX fallback when no .sh exists).
 #
 #   bin/init-ecosystem                 # show what is missing and what it would do
-#   bin/init-ecosystem --runners       # write scripts/run-agent.sh + run-scheduled.sh
+#   bin/init-ecosystem --runners       # write scripts/run-agent.{sh,py} + run-scheduled.{sh,py}
 #   bin/init-ecosystem --a2a           # install the A2A protocol scripts (handoff/discover + readers)
 #   bin/init-ecosystem --service       # install the launchd (macOS) / systemd unit
 #   bin/init-ecosystem --all           # all three
@@ -59,7 +61,10 @@ say ""
 if [ "$DO_RUNNERS" -eq 0 ] && [ "$DO_SERVICE" -eq 0 ] && [ "$DO_A2A" -eq 0 ]; then
   say "Current state:"
   for f in run-agent.sh run-scheduled.sh; do
-    [ -f "$AGENTS_DIR/scripts/$f" ] && say "  present  scripts/$f" || say "  MISSING  scripts/$f  (Run button disabled)"
+    [ -f "$AGENTS_DIR/scripts/$f" ] && say "  present  scripts/$f" || say "  MISSING  scripts/$f  (Run button disabled unless the .py exists)"
+  done
+  for f in run-agent.py run-scheduled.py; do
+    [ -f "$AGENTS_DIR/scripts/$f" ] && say "  present  scripts/$f" || say "  MISSING  scripts/$f  (required on Windows)"
   done
   for f in read-handoffs.py read-discoveries.py handoff.sh discover.sh; do
     [ -f "$AGENTS_DIR/scripts/$f" ] && say "  present  scripts/$f" || say "  MISSING  scripts/$f  (A2A page degraded)"
@@ -89,6 +94,9 @@ if [ "$DO_RUNNERS" -eq 1 ]; then
 set -uo pipefail
 AGENT="${1:?usage: run-agent.sh <agent-name> [args...]}"; shift || true
 AGENTS_DIR="${DASHBOARD_AGENTS_DIR:-$HOME/.kiro/agents}"
+# Runs are RECORDED in the dashboard's state root (the runs.db it reads), never
+# in the observed agents dir: the dashboard passes DASHBOARD_STATE_DIR.
+STATE_DIR="${DASHBOARD_STATE_DIR:-$(dirname "$AGENTS_DIR")/agents-state}"
 DASHBOARD_DIR="${DASHBOARD_DIR:-$HOME/agent-dashboard}"
 
 # Recording the run is what makes it show up in the dashboard.
@@ -106,7 +114,7 @@ for a in "$@"; do [ "$a" = "--no-interactive" ] || ARGS+=("$a"); done
 RUN=(kiro-cli chat --agent "${AGENT_CLI_NAME:-$AGENT}" --no-interactive ${ARGS[@]+"${ARGS[@]}"})
 
 if [ -x "$RECORDER" ]; then
-  AGENTS_DIR="$AGENTS_DIR" exec "$RECORDER" "$AGENT" "${RUN[@]}"
+  AGENTS_DIR="$STATE_DIR" exec "$RECORDER" "$AGENT" "${RUN[@]}"
 fi
 echo "note: $RECORDER not found - running unrecorded (set DASHBOARD_DIR)" >&2
 exec "${RUN[@]}"
@@ -125,6 +133,9 @@ JOB="${1:?usage: run-scheduled.sh <job-id> <script> [timeout-sec]}"
 SCRIPT="${2:?missing script}"
 TIMEOUT="${3:-1800}"
 AGENTS_DIR="${DASHBOARD_AGENTS_DIR:-$HOME/.kiro/agents}"
+# Runs are RECORDED in the dashboard's state root (the runs.db it reads), never
+# in the observed agents dir: the dashboard passes DASHBOARD_STATE_DIR.
+STATE_DIR="${DASHBOARD_STATE_DIR:-$(dirname "$AGENTS_DIR")/agents-state}"
 DASHBOARD_DIR="${DASHBOARD_DIR:-$HOME/agent-dashboard}"
 RECORDER="$DASHBOARD_DIR/bin/record-run"
 
@@ -133,19 +144,29 @@ CMD=("$AGENTS_DIR/scripts/$SCRIPT")
 command -v timeout >/dev/null && CMD=(timeout "$TIMEOUT" "${CMD[@]}")
 
 if [ -x "$RECORDER" ]; then
-  AGENTS_DIR="$AGENTS_DIR" exec "$RECORDER" "$JOB" "${CMD[@]}"
+  AGENTS_DIR="$STATE_DIR" exec "$RECORDER" "$JOB" "${CMD[@]}"
 fi
 exec "${CMD[@]}"
 RUNNER
     chmod +x "$JOB_RUNNER"; made "scripts/run-scheduled.sh"
   fi
 
+  # Python family: copied verbatim from scripts/runners, the same files the
+  # test suite executes on every OS. Invoked as `python <file>`: no exec bit.
+  for f in run-agent.py run-scheduled.py; do
+    DST="$AGENTS_DIR/scripts/$f"
+    if should_write "$DST" "scripts/$f"; then
+      cp "$REPO_DIR/scripts/runners/$f" "$DST"; made "scripts/$f"
+    fi
+  done
+
   SCHEDULE="$AGENTS_DIR/scripts/schedule.json"
   if should_write "$SCHEDULE" "scripts/schedule.json"; then
     printf '{\n  "version": 1,\n  "jobs": []\n}\n' > "$SCHEDULE"; made "scripts/schedule.json"
   fi
   say ""
-  say "  The scaffolded runners assume kiro-cli. Edit the RUN line for your setup."
+  say "  The scaffolded runners assume kiro-cli. Edit the RUN line (.sh) or build_run() (.py)."
+  say "  They record runs through bin/record-run(.py) under DASHBOARD_DIR (default ~/agent-dashboard)."
   say "  Reload the dashboard page: the Run buttons are enabled now."
   say ""
 fi

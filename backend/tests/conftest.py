@@ -93,8 +93,101 @@ def store(ecosystem: Settings) -> Datastore:
     return Datastore(ecosystem)
 
 
+# A direct, same-origin browser session on the default local allowlist. The
+# client is pointed at it explicitly: Starlette's default "testserver" host is
+# not ours and must stay refused, never be added to the allowlist for tests.
+BASE_URL = "http://localhost:7780"
+
+
+def platform_runner(stem: str) -> str:
+    """File name of the runner the dashboard selects on THIS platform when only
+    one exists: ``<stem>.sh`` on POSIX, ``<stem>.py`` on Windows (api._runner_command)."""
+    from dashboard import api
+    return f"{stem}.py" if api._WINDOWS else f"{stem}.sh"
+
+
+def direct_client(app, **kwargs) -> TestClient:
+    """TestClient for a direct local request that writes like the SPA does."""
+    return TestClient(app, base_url=BASE_URL, headers={"origin": BASE_URL}, **kwargs)
+
+
 @pytest.fixture()
 def client(ecosystem: Settings):
     app = create_app()
     app.dependency_overrides[get_settings] = lambda: ecosystem
-    return TestClient(app)
+    return direct_client(app)
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+RUNNER_TEMPLATES = REPO_ROOT / "scripts" / "runners"
+
+_FAKE_CLI = '''\
+import json, os, sys
+from pathlib import Path
+Path(os.environ["FAKE_CLI_CAPTURE"]).write_text(json.dumps(
+    {"argv": sys.argv[1:], "pid": os.getpid(), "ppid": os.getppid()}))
+print("fixture-agent output: deterministic")
+sys.exit(int(os.environ.get("FAKE_CLI_EXIT", "0")))
+'''
+
+
+def fake_kiro_cli(bin_dir: Path) -> Path:
+    """A deterministic ``kiro-cli`` on every OS, found by shutil.which via PATH.
+
+    The behavior is one Python file. The launcher is what each platform resolves
+    a bare command name to: an executable sh shim on POSIX, a ``.cmd`` (PATHEXT)
+    on Windows. It records argv/pid/ppid to $FAKE_CLI_CAPTURE, prints one line
+    and exits $FAKE_CLI_EXIT.
+    """
+    import stat
+    import sys
+
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    body = bin_dir / "fake_kiro_cli.py"
+    body.write_text(_FAKE_CLI, encoding="utf-8")
+    if sys.platform == "win32":
+        launcher = bin_dir / "kiro-cli.cmd"
+        launcher.write_text(f'@"{sys.executable}" "{body}" %*\r\n@exit /b %ERRORLEVEL%\r\n',
+                            encoding="utf-8")
+    else:
+        launcher = bin_dir / "kiro-cli"
+        launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{body}" "$@"\n',
+                            encoding="utf-8")
+        launcher.chmod(launcher.stat().st_mode | stat.S_IEXEC)
+    return launcher
+
+
+def install_python_runners(scripts_dir: Path) -> None:
+    """Copy the runner templates exactly as bin/init-ecosystem --runners does."""
+    import shutil
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+    for f in ("run-agent.py", "run-scheduled.py"):
+        shutil.copyfile(RUNNER_TEMPLATES / f, scripts_dir / f)
+
+
+def pid_running(pid: int) -> bool:
+    """True while ``pid`` is a live (not exited) process, on either platform."""
+    import os
+    import sys
+    if sys.platform == "win32":
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            k32.GetExitCodeProcess(h, ctypes.byref(code))
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            k32.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    import subprocess
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                           capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")

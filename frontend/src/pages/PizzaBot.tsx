@@ -5,6 +5,7 @@ import { api } from "@/lib/api"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { usePageTitle } from "@/lib/title"
+import { backendPath } from "@/lib/backend"
 
 export default function PizzaBotPage() {
   usePageTitle("Pizza")
@@ -15,7 +16,10 @@ export default function PizzaBotPage() {
   })
 
   const available = data?.available === true
-  const url = data?.web_url ?? "http://127.0.0.1:7782"
+  // Same origin as this page: the backend relays the loopback sidecar under
+  // /api/pizza/ui/, so the browser never needs (or sees) the sidecar's port.
+  const url = backendPath("/api/pizza/ui/")
+  const origin = window.location.origin
   const frameRef = useRef<HTMLIFrameElement>(null)
   const [theme, setTheme] = useState<"light" | "dark">(() =>
     document.documentElement.classList.contains("dark") ? "dark" : "light",
@@ -31,21 +35,19 @@ export default function PizzaBotPage() {
   }, [])
 
   const sendTheme = useCallback(() => {
-    const origin = new URL(url).origin
     frameRef.current?.contentWindow?.postMessage(
       { type: "agent-dashboard-theme", theme },
       origin,
     )
-  }, [theme, url])
+  }, [theme, origin])
 
   useEffect(() => {
-    const origin = new URL(url).origin
     const onMessage = (event: MessageEvent) => {
       if (event.origin === origin && event.data?.type === "pizza-theme-ready") sendTheme()
     }
     window.addEventListener("message", onMessage)
     return () => window.removeEventListener("message", onMessage)
-  }, [sendTheme, url])
+  }, [sendTheme, origin])
 
   return (
     <div className="flex min-h-[calc(100vh-5.5rem)] flex-col gap-3">
@@ -97,7 +99,7 @@ export default function PizzaBotPage() {
                 {data?.detail ?? (error instanceof Error ? error.message : "The health endpoint did not respond.")}
               </p>
             </div>
-            <code className="rounded bg-muted px-2 py-1 text-xs">{url}</code>
+            <code className="rounded bg-muted px-2 py-1 text-xs">DASHBOARD_PIZZA_URL (loopback sidecar)</code>
           </CardContent>
         </Card>
       ) : (

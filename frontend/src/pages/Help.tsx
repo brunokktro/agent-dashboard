@@ -4,6 +4,7 @@ import {
   ScrollText, Settings2, SquareTerminal, Zap,
 } from "lucide-react"
 import { usePageTitle } from "@/lib/title"
+import { uiAssetPath } from "@/lib/backend"
 
 interface Sub { id: string; title: string; body: React.ReactNode; img?: string }
 interface Section { id: string; title: string; icon: React.ElementType; subs: Sub[] }
@@ -135,10 +136,10 @@ const SECTIONS: Section[] = [
         id: "kirocrew", title: "Run it inside KiroCrew",
         body: (
           <UL items={[
-            "This dashboard is also a KiroCrew app: install it from the App Store registry (or from a local clone) and it appears in the sidebar, terminals included.",
+            "This dashboard is also a KiroCrew app: install it from the App Store registry (or from a local clone) and it appears in the sidebar.",
             <>One-click by design: the built UI ships in the repo, so the install needs no Node on
             your machine; the backend spawns on an automatic port with a <K>/healthz</K> check.</>,
-            "The sidebar page embeds the dashboard same-origin, which keeps the WebSocket terminals and live log streams working.",
+            "The sidebar page frames the dashboard same-origin through the KiroCrew HTTP proxy, so it works locally and remotely. The proxy carries HTTP and SSE (live log tail included) but not WebSocket: terminals and live push events are off there, and pages refresh by polling. Run it standalone to use terminals.",
           ]} />
         ),
       },
@@ -181,7 +182,7 @@ const SECTIONS: Section[] = [
           <UL items={[
             "Searchable grid of every agent, with facet chips: Running, Scheduled (has a cron job), Chat-ready (has a kiro-cli JSON config).",
             "The whole card is clickable - it opens the agent's page. The inner buttons act on the agent without navigating.",
-            "Play button triggers a background run; the card glows blue while running. It renders DISABLED when your ecosystem has no scripts/run-agent.sh - the tooltip names the file, and `bin/init-ecosystem --runners` scaffolds it (non-destructive: it never overwrites an existing file).",
+            "Play button triggers a background run; the card glows blue while running. It renders DISABLED when your ecosystem has no runner for this platform (scripts/run-agent.sh, or run-agent.py, which is the only one Windows runs) - the tooltip names the file, and `bin/init-ecosystem --runners` scaffolds it (non-destructive: it never overwrites an existing file).",
             "Terminal icon (chat-ready agents) jumps straight to that agent's page with the terminal already open.",
           ]} />
         ),
@@ -209,6 +210,7 @@ const SECTIONS: Section[] = [
           <UL items={[
             "'Work items': the runtime kanban below.",
             "'Backlog & Review notes': planning items from backlog/*.md (with autonomy badges: autonomous / review / blocked) and the review-notes flow, plus completed items.",
+            "Review notes are the history of their item: by default the column shows only what still waits on someone (open or orphan items, or a pending decision), and 'Archived (N)' expands the notes of closed items.",
           ]} />
         ),
       },
@@ -343,7 +345,8 @@ const SECTIONS: Section[] = [
         id: "pizza-tab", title: "A mail client for long-running agents",
         body: (
           <>
-            <P>The Pizza tab embeds a local Pizza Bot sidecar (<code>127.0.0.1:7782</code>) and
+            <P>The Pizza tab embeds a local Pizza Bot sidecar (<code>127.0.0.1:7782</code>, relayed
+            same-origin under <code>/api/pizza/ui/</code> so it also works through KiroCrew) and
             works like email, not chat: your agents take minutes or hours, so nobody sits on an
             open thread. Address a message to an agent with the <b>To</b> field, hit send, and
             close the lid.</P>
@@ -534,7 +537,7 @@ export default function HelpPage() {
                   <div className="space-y-2">{sub.body}</div>
                   {sub.img && (
                     <div className="mt-3 aspect-[1400/860] overflow-hidden rounded-lg border shadow-sm">
-                      <img src={sub.img} alt={sub.title} className="h-full w-full object-cover" />
+                      <img src={uiAssetPath(sub.img)} alt={sub.title} className="h-full w-full object-cover" />
                     </div>
                   )}
                 </div>

@@ -2,8 +2,9 @@
 
 The dashboard is a CONSUMER of these artifacts - the supervisor and the
 agent scripts own them. This module reads runs.db (SQLite), the queue
-directories, schedule.json, lock files and agent markdown specs. The only
-writes performed anywhere are queue transitions and alert acks (see api.py).
+directories, schedule.json, lock files and agent markdown specs. Every write
+the dashboard performs lands under ``Settings.state_root`` (see config.py);
+``agents_dir`` is only read.
 """
 
 from __future__ import annotations
@@ -12,7 +13,9 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import sqlite3
+import tempfile
 from datetime import datetime, timedelta
 from fnmatch import fnmatch
 from pathlib import Path
@@ -23,6 +26,14 @@ from .config import Settings
 QUEUE_STATES = ("pending", "running", "done", "failed")
 _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 _DESCRIPTION_RE = re.compile(r"description:\s*[\"']?(.+?)[\"']?\s*$", re.MULTILINE)
+
+
+def _unique_temp(target: Path, suffix: str) -> Path:
+    """A new, empty temp file next to ``target`` (same filesystem, so the rename is
+    atomic), unique per call: ``tempfile.mkstemp`` creates it with O_EXCL."""
+    fd, name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=suffix, dir=target.parent)
+    os.close(fd)
+    return Path(name)
 
 
 class Datastore:
@@ -210,6 +221,74 @@ class Datastore:
         if self.s.schedule_path.exists():
             return json.loads(self.s.schedule_path.read_text())
         return {"jobs": []}
+
+    def schedule_for_edit(self) -> dict[str, Any]:
+        """The schedule an edit starts from, with the state copy materialized first.
+
+        With an explicit state_dir the source under agents_dir is never written:
+        the first edit copies it atomically into the state root, and from then
+        on reads and writes use that copy.
+        """
+        state, source = self.s.schedule_state_path, self.s.schedule_source_path
+        if self.s.state_explicit and not state.exists() and source.is_file():
+            state.parent.mkdir(parents=True, exist_ok=True)
+            tmp = _unique_temp(state, ".init")
+            try:
+                shutil.copyfile(source, tmp)
+                tmp.replace(state)
+            finally:
+                tmp.unlink(missing_ok=True)
+        return self.load_schedule()
+
+    def save_schedule(self, sched: dict[str, Any]) -> None:
+        """Atomic replace through a temp file unique to THIS write.
+
+        A pid-based name is shared by every thread of the server, so two
+        concurrent saves would write the same temp file and one would rename
+        the other's half-written bytes into place.
+        """
+        path = self.s.schedule_state_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _unique_temp(path, ".tmp")
+        try:
+            with tmp.open("w", encoding="utf-8") as fh:
+                fh.write(json.dumps(sched, indent=2, ensure_ascii=False))
+                fh.flush()
+                os.fsync(fh.fileno())
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def schedule_sync(self) -> dict[str, Any]:
+        """Whether a schedule edit made here reaches the external scheduler.
+
+        Legacy mode edits the source in place, so it does. With an explicit
+        state_dir the edit lands in the state copy; it reaches the runner only
+        if the operator pointed the runner at that copy and said so via
+        ``schedule_runner_reads_state``. Otherwise the answer is honest: no.
+        """
+        s = self.s
+        follows = (not s.state_explicit) or s.schedule_runner_reads_state
+        state, source = s.schedule_state_path, s.schedule_source_path
+        out: dict[str, Any] = {
+            "source": str(source), "state": str(state),
+            "using_state_copy": s.state_explicit and state.exists(),
+            "edits_reach_runner": follows, "diverged": False, "warning": None,
+        }
+        if follows:
+            return out
+        if out["using_state_copy"] and source.is_file():
+            try:
+                out["diverged"] = (json.loads(state.read_text())
+                                   != json.loads(source.read_text()))
+            except (OSError, json.JSONDecodeError):
+                out["diverged"] = True
+        out["warning"] = (
+            f"Schedule edits are saved to {state} only. The scheduler reads {source}, "
+            "which this dashboard treats as read-only, so toggles and cron edits do NOT "
+            "change what runs. Point the scheduler at the state copy and set "
+            "schedule_runner_reads_state=true, or apply the change to the source yourself.")
+        return out
 
     def job_for_agent(self, sched: dict, name: str) -> dict | None:
         jobs = sched.get("jobs", [])

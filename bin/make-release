@@ -21,7 +21,13 @@ Usage
 -----
     bin/make-release              # build, then publish the release branch
     bin/make-release --no-build   # publish whatever is already built
-    bin/make-release --dry-run    # show what would be published
+    bin/make-release --dry-run    # show what would be published (zero writes)
+    bin/make-release --no-catalog # publish, but skip the catalog re-pin PR
+
+After the release verifies (``verification: ALL MATCH``) the catalog entry in
+kirodotdev/KiroCrewApps is re-pinned to the new release commit through exactly
+one PR (bin/catalog_repin.py). The release and tag are never reverted when that
+step fails: the command exits non-zero and prints the retry command.
 
 Auth: a GitHub token from the environment (GITHUB_TOKEN), or
 ~/.kiro/secrets/github.env (the github-power secrets file) when present. The token is never printed.
@@ -43,6 +49,9 @@ import urllib.request
 from pathlib import Path
 
 REPO_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_DIR / "bin"))
+import catalog_repin  # noqa: E402
+
 BUNDLE_DIRS = ("frontend/dist", "ui/dist")
 BRANCH = "release"
 # text extensions are pushed as utf-8 blobs, everything else as base64
@@ -144,11 +153,45 @@ def origin_slug() -> str:
     return slug
 
 
+def tag_preflight(api, slug: str, version: str, source_sha: str) -> str:
+    """Decide the tag BEFORE any GitHub write. Returns "create" or "exists".
+
+    A published version is immutable: ``v<version>`` on another commit means the
+    version was not bumped, and publishing would point the catalog at bundles no
+    tag describes. That aborts here, while nothing remote has changed yet.
+    """
+    existing = api(f"/repos/{slug}/git/refs/tags/v{version}", ok404=True)
+    if not existing:
+        return "create"
+    at = existing["object"]["sha"]
+    if at != source_sha:
+        sys.exit(f"tag v{version} already exists at {at[:8]}, not the source commit "
+                 f"{source_sha[:8]}; bump the version first. No remote write attempted.")
+    return "exists"
+
+
+def source_preflight(remote_tree: str, local_tree: str, remote_head: str, head: str) -> None:
+    """Refuse, BEFORE any GitHub write, to publish bundles over a different source.
+
+    The bundles are built from the LOCAL checkout but committed on top of
+    origin/main, and the version tag goes on origin/main. When the two trees
+    differ (local work not pushed yet), that would tag the OLD source with the
+    NEW version - an immutable tag describing code it does not contain. Parallel
+    histories with identical trees (the Git Data API path) still pass.
+    """
+    if remote_tree != local_tree:
+        sys.exit(f"origin/main {remote_head[:8]} does not contain the local source {head[:8]} "
+                 f"(tree {remote_tree[:8]} != {local_tree[:8]}); push it first. "
+                 "No remote write attempted.")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-build", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--output", type=Path, help="preserve the validated release tree here")
+    ap.add_argument("--no-catalog", action="store_true",
+                    help="skip the catalog re-pin PR (run bin/catalog-repin later)")
     a = ap.parse_args()
 
     if not a.no_build:
@@ -173,12 +216,25 @@ def main() -> int:
     slug = origin_slug()
     print(f"repo {slug} | main HEAD {head[:8]} | {len(files)} bundle files")
     stage_and_scan(head, files, a.output.resolve() if a.output else None)
+    version = json.loads((REPO_DIR / "app.json").read_text()).get("version", "?")
     if a.dry_run:
         for p in sorted(files):
             print("  would publish", p.relative_to(REPO_DIR))
-        return 0
+        # Local refs only (last fetch): the real run checks the live origin/main.
+        try:
+            remote_tree = git("rev-parse", "origin/main^{tree}")
+        except subprocess.CalledProcessError:
+            remote_tree = ""
+        local_tree = git("rev-parse", "HEAD^{tree}")
+        blocked = remote_tree != local_tree
+        print("source: origin/main " + ("does NOT contain the local source; the real run "
+                                         "would ABORT until it is pushed" if blocked
+                                         else "contains the local source"))
+        rc = catalog_dry_run(version, slug, a.no_catalog)
+        return rc or (1 if blocked else 0)
 
-    hdr = {"Authorization": f"Bearer {token()}",
+    tok = token()
+    hdr = {"Authorization": f"Bearer {tok}",
            "Accept": "application/vnd.github+json",
            "User-Agent": "make-release", "Content-Type": "application/json"}
 
@@ -199,6 +255,9 @@ def main() -> int:
         print(f"WARNING: local HEAD {head[:8]} != origin/main {remote_head[:8]}; "
               f"the release will be built on top of origin/main")
     base_commit = api(f"/repos/{slug}/git/commits/{remote_head}")
+    source_preflight(base_commit["tree"]["sha"], git("rev-parse", "HEAD^{tree}"),
+                     remote_head, head)                          # before the first write
+    tag_state = tag_preflight(api, slug, version, remote_head)   # before the first write
 
     entries = []
     for p in sorted(files):
@@ -209,7 +268,6 @@ def main() -> int:
                         "type": "blob", "sha": blob["sha"]})
     tree = api(f"/repos/{slug}/git/trees", "POST",
                {"base_tree": base_commit["tree"]["sha"], "tree": entries})
-    version = json.loads((REPO_DIR / "app.json").read_text()).get("version", "?")
     commit = api(f"/repos/{slug}/git/commits", "POST", {
         "message": f"release {version}: built bundles on top of {remote_head[:8]}\n\n"
                    f"Generated by bin/make-release - do not hand-edit this branch. "
@@ -228,12 +286,8 @@ def main() -> int:
     # a reader can review, and the bundles are derived from it. A tag that
     # already exists is never moved - a published version is immutable.
     tag = f"v{version}"
-    tag_ref = f"/repos/{slug}/git/refs/tags/{tag}"
-    existing = api(tag_ref, ok404=True)
-    if existing:
-        same = existing["object"]["sha"] == remote_head
-        print(f"tag {tag} already exists at {existing['object']['sha'][:8]}"
-              f"{' (same commit)' if same else ' - NOT moved; bump the version first'}")
+    if tag_state == "exists":
+        print(f"tag {tag} already exists at {remote_head[:8]} (same commit)")
     else:
         api(f"/repos/{slug}/git/refs", "POST",
             {"ref": f"refs/tags/{tag}", "sha": remote_head})
@@ -257,7 +311,48 @@ def main() -> int:
     remote = {e["path"]: e["sha"] for e in t["tree"] if e["type"] == "blob"}
     bad = [e["path"] for e in entries if remote.get(e["path"]) != e["sha"]]
     print("verification:", "ALL MATCH" if not bad else f"MISMATCH: {bad}")
-    return 1 if bad else 0
+    if bad:
+        return 1
+    return catalog_step(version, commit["sha"], slug, a.no_catalog, tok)
+
+
+def catalog_dry_run(version: str, slug: str, skip: bool) -> int:
+    """Read-only preview of the catalog step: discovery and dedup, zero writes."""
+    if skip:
+        print("catalog: skipped (--no-catalog)")
+        return 0
+    print(f"catalog: after publish, would re-pin {catalog_repin.APP_NAME} to {version} at the "
+          f"new release commit (bin/catalog-repin --version {version} --ref <release sha>)")
+    try:
+        tok = catalog_repin.load_token()
+    except catalog_repin.CatalogError as e:
+        print(f"catalog: discovery skipped: {e}")
+        return 0
+    try:
+        catalog_repin.repin(version, None, transport=catalog_repin.http_transport(tok),
+                            dry_run=True, app_repo=slug)
+    except catalog_repin.CatalogError as e:
+        print(f"catalog: dry-run FAILED: {e}")
+        return 1
+    return 0
+
+
+def catalog_step(version: str, release_sha: str, slug: str, skip: bool, tok: str,
+                 transport=None) -> int:
+    """Re-pin the catalog; a failure never touches the published release or tag."""
+    retry = f"bin/catalog-repin --version {version} --ref {release_sha}"
+    if skip:
+        print(f"catalog: skipped (--no-catalog); to pin later: {retry}")
+        return 0
+    try:
+        catalog_repin.repin(version, release_sha,
+                            transport=transport or catalog_repin.http_transport(tok),
+                            app_repo=slug)
+    except Exception as e:  # any failure here must still print the retry command
+        print(f"release v{version} is PUBLISHED (release {release_sha[:8]}, tag v{version}), "
+              f"but the catalog pin FAILED: {e}\nretry: {retry}", file=sys.stderr)
+        return 3
+    return 0
 
 
 if __name__ == "__main__":

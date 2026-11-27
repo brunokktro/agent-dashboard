@@ -94,9 +94,15 @@ def test_shell_ignoring_hup_and_term_is_killed_after_grace(monkeypatch) -> None:
 
 
 @posix_only
-def test_idle_reaper_path_reaps_too(monkeypatch) -> None:
+def test_idle_reaper_path_reaps_too(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(streams, "_sessions", {})
     sess = streams._spawn("reap-idle")
+    deadline = time.monotonic() + 3
+    while streams._has_foreground_process(sess) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not streams._has_foreground_process(sess), "fixture shell never became idle"
     sess.detached_at = time.time() - streams.IDLE_TTL - 1
     assert streams._should_reap(sess, time.time())
     streams._kill("reap-idle")  # what _reap_idle calls for an expired session

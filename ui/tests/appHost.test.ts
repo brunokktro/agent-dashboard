@@ -60,3 +60,18 @@ test("rejects an invalid app-host response", async () => {
     /invalid status or port/,
   )
 })
+
+test("the wrapper frames the same-origin gateway path, never a loopback port", async () => {
+  const { DASHBOARD_UI_PATH } = await import("../src/appHost.ts")
+  assert.equal(DASHBOARD_UI_PATH, "/apps/agent-dashboard/api/ui/")
+  // a path, not a URL: it resolves against whatever origin serves KiroCrew
+  assert.equal(new URL(DASHBOARD_UI_PATH, "https://crew.example:9").origin, "https://crew.example:9")
+})
+
+test("a frame without the SPA root is reported as not loaded", async () => {
+  const { isDashboardDocument } = await import("../src/appHost.ts")
+  const doc = (ids: string[]) => ({ getElementById: (id: string) => (ids.includes(id) ? {} : null) })
+  assert.equal(isDashboardDocument(doc(["root"])), true)
+  assert.equal(isDashboardDocument(doc([])), false) // a 502 JSON body has no #root
+  assert.equal(isDashboardDocument(null), false)
+})

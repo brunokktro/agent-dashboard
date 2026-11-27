@@ -5,8 +5,11 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import subprocess
+import sys
 import time
+import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
@@ -14,7 +17,7 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Depends, HTTPException, Response
 from pydantic import BaseModel
 
-from . import a2a
+from . import a2a, proxy_auth
 from .config import Settings, get_settings
 from .datastore import Datastore
 
@@ -52,27 +55,107 @@ def reap_children() -> int:
 
 
 def _spawn_detached(cmd: list[str], **kwargs) -> subprocess.Popen:
-    """Launch a runner in its own session and register it for reaping.
+    """Launch a runner detached from this server and register it for reaping.
+
+    POSIX: its own session (``start_new_session``), so a terminal signal to the
+    server never reaches the run. Windows has no sessions or POSIX signals; the
+    equivalent is a new process group (``CREATE_NEW_PROCESS_GROUP``), which
+    keeps a console Ctrl+C on the server away from the child. In both cases the
+    Popen is kept and ``poll()``-ed by reap_children(): waitpid on POSIX, exit
+    code read on Windows, after which dropping the last reference closes the
+    process handle.
 
     Reaps first: back-to-back triggers then clean up after each other even if
-    the periodic reaper in main.py is not running (tests, embedded use).
+    the periodic reaper in main.py is not running (tests, embedded use). The
+    child's env always goes through ``proxy_auth.child_env``.
     """
     reap_children()
-    proc = subprocess.Popen(cmd, start_new_session=True, **kwargs)
+    # Never hand a child the gateway credential, whatever env the caller built.
+    kwargs["env"] = proxy_auth.child_env(kwargs.get("env"))
+    if _WINDOWS:
+        kwargs["creationflags"] = (kwargs.get("creationflags", 0)
+                                   | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+    else:
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **kwargs)
     _children.add(proc)
     return proc
+
+
+# --- runner selection ---------------------------------------------------------
+# The Run buttons delegate to runners the ECOSYSTEM owns. Two families exist:
+# the POSIX shell runners (run-agent.sh / run-scheduled.sh) and the stdlib
+# Python runners (run-agent.py / run-scheduled.py) scaffolded by
+# bin/init-ecosystem. The choice is explicit by platform:
+#   * POSIX: the .sh runner when present (existing ecosystems unchanged), else
+#     the .py runner through this interpreter.
+#   * Windows: ONLY the .py runner, through this interpreter. A .sh file is
+#     never handed to CreateProcess - it is not a Win32 executable.
+# Python runners are invoked as ``sys.executable <file>``, so no exec bit and
+# no shebang are needed on any platform.
+_WINDOWS = os.name == "nt"
+
+_RUNNERS = {"agent": "run-agent", "job": "run-scheduled"}
+
+
+def _runner_command(settings: Settings, kind: str) -> list[str] | None:
+    """argv prefix of the runner for ``kind`` on this platform, or None if absent."""
+    stem = _RUNNERS[kind]
+    sh, py = settings.scripts_dir / f"{stem}.sh", settings.scripts_dir / f"{stem}.py"
+    if not _WINDOWS and sh.is_file():
+        return [str(sh)]
+    if py.is_file():
+        return [sys.executable, str(py)]
+    return None
+
+
+_DASHBOARD_DIR = Path(__file__).resolve().parents[3]
+
+
+def _runner_env(settings: Settings, **extra: str) -> dict[str, str]:
+    """Env for a Run-button runner: where to READ (the observed agents dir) and
+    where to RECORD (the state root the dashboard reads runs.db from), so a run
+    started here shows up here, and the observed dir is never written.
+
+    ``DASHBOARD_DIR`` defaults to this checkout (an operator value wins), so the
+    runner finds ``bin/record-run(.py)`` without extra setup.
+    """
+    base = dict(os.environ)
+    base.setdefault("DASHBOARD_DIR", str(_DASHBOARD_DIR))
+    return proxy_auth.child_env(base, DASHBOARD_AGENTS_DIR=str(settings.agents_dir),
+                                DASHBOARD_STATE_DIR=str(settings.state_root), **extra)
+
+
+def _runner_missing(settings: Settings, kind: str, what: str) -> HTTPException:
+    """503 naming the runner this platform expects - actionable, never opaque."""
+    stem = _RUNNERS[kind]
+    if _WINDOWS:
+        expected = settings.scripts_dir / f"{stem}.py"
+        how = (f"On Windows the dashboard runs {stem}.py with its own Python "
+               f"({stem}.sh is never executed here)")
+    else:
+        expected = settings.scripts_dir / f"{stem}.sh"
+        how = f"Provide {stem}.sh, or {stem}.py to run it with the dashboard's Python"
+    return HTTPException(
+        503,
+        f"runner script not found: {expected}. {what} are executed by your ecosystem's "
+        f"runner (this dashboard only observes). {how}; bin/init-ecosystem --runners "
+        "scaffolds both. See README 'Runner scripts' for the expected contract.")
 
 
 def _runner_capabilities(settings: Settings) -> dict[str, bool]:
     """Which Run actions the observed ecosystem can actually perform.
 
-    Triggering delegates to run-agent.sh / run-scheduled.sh, which belong to
-    the ecosystem (this dashboard only observes). The UI uses this to disable
-    a button instead of offering a click that can only fail with 503.
+    Triggering delegates to the ecosystem's runners (see _runner_command); the
+    UI uses this to disable a button instead of offering a click that can only
+    fail with 503.
     """
     return {
-        "run_agent": (settings.scripts_dir / "run-agent.sh").is_file(),
-        "run_job": (settings.scripts_dir / "run-scheduled.sh").is_file(),
+        "run_agent": _runner_command(settings, "agent") is not None,
+        "run_job": _runner_command(settings, "job") is not None,
+        # False when a toggle/cron edit only changes the dashboard's schedule copy.
+        "schedule_edits_reach_runner": (not settings.state_explicit
+                                        or settings.schedule_runner_reads_state),
     }
 
 
@@ -194,6 +277,7 @@ def api_overview(store: Store, settings: Annotated[Settings, Depends(get_setting
     agents = store.load_agents()
     running = store.active_locks()
     sched = store.load_schedule()
+    sync = store.schedule_sync()
     with store.db() as conn:
         day_ago = (datetime.now().timestamp() - 86400)
         day_ago_s = datetime.fromtimestamp(day_ago).strftime("%Y-%m-%d %H:%M:%S")
@@ -206,6 +290,8 @@ def api_overview(store: Store, settings: Annotated[Settings, Depends(get_setting
         ).fetchone()[0]
 
         alerts = []
+        if sync["diverged"]:
+            alerts.append({"type": "warn", "message": sync["warning"]})
         if big := store.big_logs():
             alerts.append({"type": "warn",
                            "message": f"Large log(s): {', '.join(f'{n} ({m}MB)' for n, m in big)}"})
@@ -269,6 +355,7 @@ def api_overview(store: Store, settings: Annotated[Settings, Depends(get_setting
             "schedule": schedule,
             "chart": store.daily_chart(conn),
             "capabilities": _runner_capabilities(settings),
+            "schedule_sync": sync,
         }
 
 
@@ -335,7 +422,7 @@ def api_supervisor(store: Store, settings: Annotated[Settings, Depends(get_setti
     status, pid, uptime = "unknown", None, None
     if settings.supervisor_service:
         try:
-            result = subprocess.run(["launchctl", "list"],
+            result = subprocess.run(["launchctl", "list"], env=proxy_auth.child_env(),
                                     capture_output=True, text=True, timeout=5)
             for line in result.stdout.splitlines():
                 if settings.supervisor_service in line:
@@ -350,7 +437,8 @@ def api_supervisor(store: Store, settings: Annotated[Settings, Depends(get_setti
         if pid:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 uptime = subprocess.check_output(
-                    ["ps", "-o", "etime=", "-p", pid], text=True, timeout=5).strip()
+                    ["ps", "-o", "etime=", "-p", pid], env=proxy_auth.child_env(),
+                    text=True, timeout=5).strip()
     sched = store.load_schedule()
     with store.db() as conn:
         today = datetime.now().strftime("%Y-%m-%d")
@@ -365,6 +453,7 @@ def api_supervisor(store: Store, settings: Annotated[Settings, Depends(get_setti
             schedule.append({**j, "last_run": dict(last) if last else None})
     return {"status": status, "pid": pid, "uptime": uptime,
             "capabilities": _runner_capabilities(settings),
+            "schedule_sync": store.schedule_sync(),
             "today_runs": today_runs, "total_runs": total_runs, "schedule": schedule}
 
 
@@ -386,16 +475,12 @@ def trigger_job(job_id: str, store: Store, settings: Annotated[Settings, Depends
     job = next((j for j in sched.get("jobs", []) if j["id"] == job_id), None)
     if not job:
         raise HTTPException(404, "job not found")
-    runner = settings.scripts_dir / "run-scheduled.sh"
-    if not runner.is_file():
-        raise HTTPException(
-            503,
-            f"runner script not found: {runner}. Scheduled jobs are executed by "
-            "your ecosystem's run-scheduled.sh (this dashboard only observes); "
-            "see README 'Runner scripts' for the expected contract.")
+    runner = _runner_command(settings, "job")
+    if runner is None:
+        raise _runner_missing(settings, "job", "Scheduled jobs")
     _spawn_detached(
-        [str(runner), job["id"], job["script"], str(job.get("timeout_sec", 1800))],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        [*runner, job["id"], job["script"], str(job.get("timeout_sec", 1800))],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=_runner_env(settings))
     return {"ok": True, "agent": store.resolve_agent(job["id"])}
 
 
@@ -406,26 +491,22 @@ def trigger_agent(name: str, store: Store, settings: Annotated[Settings, Depends
         raise HTTPException(404, "agent not found")
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
     log_path = settings.log_dir / f"adhoc-{name}-{stamp}.log"
-    runner = settings.scripts_dir / "run-agent.sh"
-    if not runner.is_file():
-        raise HTTPException(
-            503,
-            f"runner script not found: {runner}. Ad-hoc runs are executed by "
-            "your ecosystem's run-agent.sh (this dashboard only observes); "
-            "see README 'Runner scripts' for the expected contract.")
+    runner = _runner_command(settings, "agent")
+    if runner is None:
+        raise _runner_missing(settings, "agent", "Ad-hoc runs")
     # The positional arg stays the filename stem - it is the dashboard
     # identity (record-run keys the run by it). kiro-cli resolves --agent by
     # the config's INTERNAL name, so the resolvable name rides an env var the
     # scaffolded runner consumes as ${AGENT_CLI_NAME:-$AGENT}. Custom runners
     # that ignore it keep working unchanged.
-    env = {**os.environ, "AGENT_CLI_NAME": agents[name]["cli_name"]}
+    env = _runner_env(settings, AGENT_CLI_NAME=agents[name]["cli_name"])
     # The log dir is derived state (agents-state/logs) and may not exist yet on a
     # fresh tree - opening the file blind raises FileNotFoundError and surfaces
     # as an opaque 500, the same failure mode the runner-missing guard above
     # exists to prevent.
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("w") as lf:
-        _spawn_detached([str(runner), name, "run", "--no-interactive"],
+        _spawn_detached([*runner, name, "run", "--no-interactive"],
                         stdout=lf, stderr=lf, env=env)
     return {"ok": True, "log": log_path.name}
 
@@ -463,7 +544,9 @@ def queue_cancel(item_id: str, store: Store, settings: Annotated[Settings, Depen
     ident = src.stem if src else Path(item_id).name
     if not ident or ident.startswith("."):
         raise HTTPException(404, "item not found in pending")
-    lc = a2a.lifecycle(settings)
+    # queue_lifecycle arbitrates the ECOSYSTEM queue and writes the audit under agents_dir.
+    # A separate state root is dashboard-private and agents_dir is read-only there.
+    lc = None if settings.state_explicit else a2a.lifecycle(settings)
     if lc is None:
         return _cancel_without_lifecycle(src, store)
     audit = a2a.A2APaths(settings).handoffs
@@ -619,7 +702,7 @@ def api_backlog(settings: Annotated[Settings, Depends(get_settings)]):
         if not d.exists():
             continue
         for f in sorted(d.glob("*.md")):
-            text = f.read_text(errors="replace")
+            text = f.read_text(errors="replace")  # read-only: never touches the mtime
             fm = _re.match(r"^---\s*\n(.*?)\n---", text, _re.DOTALL)
             meta = {}
             if fm:
@@ -638,6 +721,8 @@ def api_backlog(settings: Annotated[Settings, Depends(get_settings)]):
                 "order": meta.get("order", ""),
                 "state": meta.get("state", ""),
             }
+            if bucket == "review_notes":
+                item["decision_pending"] = _note_decision_pending(text, meta)
             # only items still on the board carry an execution state
             target = bucket
             if bucket == "active" and item["state"] in ("running", "failed"):
@@ -651,7 +736,88 @@ def api_backlog(settings: Annotated[Settings, Depends(get_settings)]):
             return (1, 0, item["file"])
 
     out["active"].sort(key=_order_key)
+    out["review_notes"] = _split_review_notes(out)
     return out
+
+
+# ``## Decisão pendente`` with an optional suffix (": CI", " (dono)"), never "pendentes".
+_DECISION_HEADING = re.compile(r"^##[ \t]+Decis[aã]o[ \t]+pendente(?!\w).*$",
+                               re.MULTILINE | re.IGNORECASE)
+_NO_DECISION = frozenset({"no", "false", "none", "0", "-"})
+_CLOSED_HEADING = re.compile(r"^###[ \t]+(.*)$", re.MULTILINE)
+_CLOSED_WORD = re.compile(r"\bfechad[oa]\b", re.IGNORECASE)
+# "### Ainda não fechado" is the opposite of a close: only a positive heading counts.
+_NEGATION = re.compile(r"\b(?:n[aã]o|not|never|nunca|sem)\b", re.IGNORECASE)
+_FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+def _strip_fenced_code(text: str) -> str:
+    """The note without fenced code blocks: a heading quoted in a code sample is
+    an example, not a marker. An unclosed fence runs to the end, as in Markdown."""
+    out: list[str] = []
+    fence: str | None = None
+    for line in text.splitlines():
+        if fence is None:
+            m = _FENCE_OPEN.match(line)
+            if m:
+                fence = m.group(1)
+                continue
+            out.append(line)
+        elif re.match(rf"^ {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$", line):
+            fence = None
+    return "\n".join(out)
+
+
+def _is_close(heading: str) -> bool:
+    return bool(_CLOSED_WORD.search(heading)) and not _NEGATION.search(heading)
+
+
+def _note_decision_pending(text: str, meta: dict) -> bool:
+    """Does this review note still wait on a human decision?
+
+    Only EXPLICIT markers count, never prose: a regex over "decisão do Bruno" gave
+    17 hits for 1 real case (measured 31/10/2026). Two markers:
+    frontmatter ``decision-pending: <who>`` (e.g. ``bruno``; ``no``/``false``/``none``
+    or an empty value mean no decision), or a ``## Decisão pendente`` heading
+    (optional suffix allowed) with no positive ``### ... fechado`` heading after the
+    last one. Fenced code is ignored, and ``### ... não fechado`` does not close.
+    """
+    who = meta.get("decision-pending", "").strip().lower()
+    if who and who not in _NO_DECISION:
+        return True
+    body = _strip_fenced_code(unicodedata.normalize("NFC", text))
+    heads = list(_DECISION_HEADING.finditer(body))
+    if not heads:
+        return False
+    after = heads[-1].end()
+    return not any(_is_close(m.group(1)) for m in _CLOSED_HEADING.finditer(body, after))
+
+
+def _split_review_notes(out: dict) -> dict:
+    """Classify each top-level review note by the item it documents (same stem).
+
+    ``open`` = the item is still in backlog/ (any execution state), ``closed`` = it
+    is in backlog/done/, ``orphan`` = neither. ``visible`` is what still waits on
+    someone (open, orphan, or any note with a pending decision); ``archived`` is
+    the history of closed items. A read filter only: nothing is moved or rewritten.
+    """
+    open_stems = {i["file"][:-3] for k in BACKLOG_STATES for i in out[k]}
+    done_stems = {i["file"][:-3] for i in out["done"]}
+    visible: list[dict] = []
+    archived: list[dict] = []
+    counts = {"open": 0, "closed": 0, "orphan": 0, "decision_pending": 0}
+    for note in out["review_notes"]:
+        stem = note["file"][:-3]
+        status = ("open" if stem in open_stems
+                  else "closed" if stem in done_stems else "orphan")
+        note["status"] = status
+        counts[status] += 1
+        counts["decision_pending"] += note["decision_pending"]
+        (archived if status == "closed" and not note["decision_pending"]
+         else visible).append(note)
+    counts.update(visible=len(visible), archived=len(archived),
+                  total=len(visible) + len(archived))
+    return {"visible": visible, "archived": archived, "counts": counts}
 
 
 BACKLOG_STATES = ("active", "running", "failed")
@@ -690,15 +856,17 @@ def backlog_state(body: StateBody,
 
 
 @router.post("/api/supervisor/job/{job_id}/toggle")
-def toggle_job(job_id: str, store: Store, settings: Annotated[Settings, Depends(get_settings)]):
-    """Enable/disable a scheduled job (writes schedule.json, v2 parity)."""
+def toggle_job(job_id: str, store: Store):
+    """Enable/disable a scheduled job (writes the schedule state path, v2 parity)."""
     sched = store.load_schedule()
     job = next((j for j in sched.get("jobs", []) if j["id"] == job_id), None)
     if not job:
         raise HTTPException(404, "job not found")
+    sched = store.schedule_for_edit()
+    job = next(j for j in sched.get("jobs", []) if j["id"] == job_id)
     job["enabled"] = not job.get("enabled", True)
-    settings.schedule_path.write_text(json.dumps(sched, indent=2, ensure_ascii=False))
-    return {"ok": True, "enabled": job["enabled"]}
+    store.save_schedule(sched)
+    return {"ok": True, "enabled": job["enabled"], **_schedule_edit_report(store)}
 
 
 class CronBody(BaseModel):
@@ -706,8 +874,7 @@ class CronBody(BaseModel):
 
 
 @router.post("/api/supervisor/job/{job_id}/cron")
-def edit_cron(job_id: str, body: CronBody, store: Store,
-              settings: Annotated[Settings, Depends(get_settings)]):
+def edit_cron(job_id: str, body: CronBody, store: Store):
     """Inline cron editing (v2 parity). Validates 5-field cron shape."""
     import re as _re
     cron = body.cron.strip()
@@ -717,9 +884,18 @@ def edit_cron(job_id: str, body: CronBody, store: Store,
     job = next((j for j in sched.get("jobs", []) if j["id"] == job_id), None)
     if not job:
         raise HTTPException(404, "job not found")
+    sched = store.schedule_for_edit()
+    job = next(j for j in sched.get("jobs", []) if j["id"] == job_id)
     job["cron"] = cron
-    settings.schedule_path.write_text(json.dumps(sched, indent=2, ensure_ascii=False))
-    return {"ok": True, "cron": cron}
+    store.save_schedule(sched)
+    return {"ok": True, "cron": cron, **_schedule_edit_report(store)}
+
+
+def _schedule_edit_report(store: Datastore) -> dict:
+    """What a schedule edit actually changed - never claim the runner moved when it did not."""
+    sync = store.schedule_sync()
+    return {"saved_to": sync["state"], "applies_to_runner": sync["edits_reach_runner"],
+            "warning": sync["warning"]}
 
 
 # ── Backlog actions (v2 parity: decide on review notes from the UI) ─
@@ -746,10 +922,11 @@ class DeleteBody(BacklogFileBody):
 
 
 def _backlog_dir(settings: Settings) -> Path:
-    """Backlog vive em agents-state/backlog desde 01/10/2026, fora da arvore que o engine v3
-    do kiro-cli varre como agents. Fallback para agents/backlog: testes e rollback."""
-    new = settings.agents_dir.parent / "agents-state" / "backlog"
-    return new if new.is_dir() else settings.agents_dir / "backlog"
+    """Backlog lives in <state_root>/backlog (agents-state/backlog since 01/10/2026, out of
+    the tree the kiro-cli v3 engine scans as agents). Only legacy mode falls back to
+    agents/backlog (tests and rollback): with an explicit state_dir, agents_dir is read-only."""
+    new = settings.state_root / "backlog"
+    return new if settings.state_explicit or new.is_dir() else settings.agents_dir / "backlog"
 
 
 def _safe_md(file: str) -> str:

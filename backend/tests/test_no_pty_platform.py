@@ -61,7 +61,9 @@ def test_terminal_websocket_says_unsupported_and_closes_1011(client, monkeypatch
     assert exc.value.code == 1011
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the fixture kiro-cli is a POSIX shell script")
+@pytest.mark.skipif(sys.platform == "win32", reason=(
+    "no-pty stdio pipe chain with a /bin/sh fixture kiro-cli; asyncio on Win32 resolves only "
+    "kiro-cli.exe (the native Windows pipe run is validated on PR #7)"))
 def test_pipe_chain_runs_over_plain_stdio(ecosystem, tmp_path, monkeypatch) -> None:
     """The no-pty branch feeds the prompt on stdin and captures stdout, step by step."""
     bindir = tmp_path / "bin"

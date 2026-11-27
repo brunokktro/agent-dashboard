@@ -11,6 +11,7 @@ import {
 const TerminalPane = lazy(() => import("@/components/TerminalPane"))
 import PipeMode from "@/components/PipeMode"
 import { usePageTitle } from "@/lib/title"
+import { liveSocketsAvailable, PROXIED_SOCKETS_MESSAGE } from "@/lib/backend"
 
 interface Session {
   id: string
@@ -76,13 +77,19 @@ export default function ConsolePage() {
     setBroadcast("")
   }
 
+  const socketsAvailable = liveSocketsAvailable()
   const cols = sessions.length <= 1 ? 1 : sessions.length <= 4 ? 2 : 3
 
   return (
     <div className="flex h-[calc(100vh-6rem)] flex-col gap-2">
+      {!socketsAvailable && (
+        <div role="status" className="rounded-lg border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-sm">
+          {PROXIED_SOCKETS_MESSAGE} Pipe mode works here: it runs over plain HTTP.
+        </div>
+      )}
       {/* Toolbar */}
       <div className="flex items-center gap-2">
-        <Select value={pick} onValueChange={setPick}>
+        <Select value={pick} onValueChange={setPick} disabled={!socketsAvailable}>
           <SelectTrigger className="w-56">
             <SelectValue />
           </SelectTrigger>
@@ -93,7 +100,7 @@ export default function ConsolePage() {
             ))}
           </SelectContent>
         </Select>
-        <Button onClick={add} disabled={sessions.length >= 6}>
+        <Button onClick={add} disabled={!socketsAvailable || sessions.length >= 6}>
           <Plus className="size-4" /> Open session
         </Button>
         <Badge variant="secondary" className="tabular-nums">{sessions.length}/6</Badge>
@@ -101,7 +108,7 @@ export default function ConsolePage() {
           <GitBranch className="size-4" /> Pipe mode
         </Button>
         <div className="flex-1" />
-        {sessions.length > 1 && (
+        {socketsAvailable && sessions.length > 1 && (
           <div className="flex w-96 items-center gap-2">
             <Radio className="size-4 shrink-0 text-blue-500" />
             <Input

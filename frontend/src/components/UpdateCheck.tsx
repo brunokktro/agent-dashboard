@@ -3,6 +3,7 @@ import {
   ArrowUpCircle, Check, Copy, RefreshCw, TriangleAlert, X,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { backendPath } from "@/lib/backend"
 
 interface VersionInfo {
   current: string
@@ -68,7 +69,7 @@ export function UpdateCheck() {
     setOpen(true)
     setBusy(true)
     try {
-      const r = await fetch("/api/version?check=1", {
+      const r = await fetch(backendPath("/api/version?check=1"), {
         cache: "no-store",
         headers: { "Cache-Control": "no-cache" },
       })

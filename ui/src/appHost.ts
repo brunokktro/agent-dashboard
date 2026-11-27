@@ -1,3 +1,17 @@
+/** The dashboard SPA as the KiroCrew gateway serves it: same origin as this page.
+ *
+ * The gateway forwards /apps/<name>/api/<path> to the backend's /api/<path>,
+ * and the backend serves its built SPA under /api/ui/. A loopback URL with the
+ * backend's port would bypass the gateway's session check, and managed mode
+ * refuses it anyway, so this path is the only one the wrapper frames.
+ */
+export const DASHBOARD_UI_PATH = "/apps/agent-dashboard/api/ui/"
+
+/** Whether a loaded frame holds the dashboard SPA, not an error body (502 JSON, 403). */
+export function isDashboardDocument(doc: { getElementById(id: string): unknown } | null | undefined): boolean {
+  return Boolean(doc && doc.getElementById("root"))
+}
+
 export interface AppHost {
   status: string
   port: number

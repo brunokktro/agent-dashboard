@@ -26,9 +26,10 @@
  *    into a generic navigation input.
  *  * Storage failure is not an error. Partitioned or disabled storage simply
  *    turns the feature off; it must never break the dashboard.
- *  * The key lives in this iframe's own origin, which includes the backend's
- *    dynamic port. If KiroCrew assigns a different port, the memory starts
- *    fresh - a reset to Overview, never a wrong destination.
+ *  * The key lives in this iframe's own origin: the gateway's when framed by
+ *    KiroCrew, the backend's own (port included) standalone. A different
+ *    origin starts the memory fresh - a reset to Overview, never a wrong
+ *    destination. Stored paths are router paths, basename excluded.
  */
 
 const KEY = "agent-dashboard:last-route"

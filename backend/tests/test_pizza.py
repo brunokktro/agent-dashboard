@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import pytest
-from fastapi.testclient import TestClient
 
 from dashboard import pizza
 from dashboard.main import create_app
+
+from .conftest import direct_client
 
 
 def test_status_reports_healthy_protocol(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -24,7 +25,8 @@ def test_status_reports_healthy_protocol(monkeypatch: pytest.MonkeyPatch) -> Non
     assert status["available"] is True
     assert status["healthy"] is True
     assert status["compatible"] is True
-    assert status["web_url"] == "http://127.0.0.1:7782"
+    assert status["ui_path"] == "/api/pizza/ui/"
+    assert "web_url" not in status
 
 
 def test_status_rejects_wrong_protocol(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -72,7 +74,7 @@ def test_api_route_is_not_shadowed_by_spa(monkeypatch: pytest.MonkeyPatch) -> No
         "build_status",
         lambda: {"available": True, "healthy": True, "compatible": True},
     )
-    client = TestClient(create_app())
+    client = direct_client(create_app())
 
     response = client.get("/api/pizza/status")
 

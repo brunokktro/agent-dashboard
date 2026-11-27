@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""catalog-repin - open or update the one catalog PR that pins a release.
+
+    bin/catalog-repin --version 3.4.0 --ref <40-hex release commit> [--dry-run]
+
+Idempotent: re-running after a success is a no-op that prints the PR URL.
+The procedure and its decision table live in bin/catalog_repin.py.
+"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from catalog_repin import main  # noqa: E402
+
+sys.exit(main())

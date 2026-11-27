@@ -59,15 +59,17 @@ def require_same_origin(request: Request,
 
 
 def websocket_allowed(headers, settings: Settings) -> bool:
-    """Same-origin check for a WebSocket handshake (cross-site WebSocket hijacking).
+    """Same-origin check for standalone WebSockets; managed mode fails closed.
 
-    Browsers do not apply CORS to WebSockets: any page can open
-    ``ws://localhost:<port>/...`` and the handshake carries that page's Origin.
-    ``/ws/terminal`` is a shell, so an unchecked handshake is remote code
-    execution from any website. Host must be ours (DNS rebinding); Origin must be
-    ours when present. A browser ALWAYS sends Origin on a WebSocket handshake, so
-    allowing it to be absent only admits local non-browser clients.
+    KiroCrew 0.13.1.2 proxies HTTP only. A direct managed WebSocket would bypass
+    its session and app authorization because Host and Origin can be forged by
+    another local process. Until the gateway signs WebSocket upgrades, terminals
+    and live events remain standalone-only.
     """
+    import os
+
+    if os.environ.get("KIROCREW_PROXY_SECRET"):
+        return False
     hosts = allowed_hosts(settings)
     if (headers.get("host") or "").lower() not in hosts:
         return False

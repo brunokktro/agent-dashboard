@@ -13,6 +13,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import { StatCard, StatusBadge, TrendIcon, scoreColor } from "@/components/shared"
 import { usePageTitle } from "@/lib/title"
+import { backendPath } from "@/lib/backend"
 
 interface Diagnosis {
   run: { job_id: string; exit_code: number | null; duration_sec: number | null; started_at: string }
@@ -30,7 +31,7 @@ export default function OverviewPage() {
   const diagnose = async (id: number) => {
     setDiagLoading(true)
     try {
-      const r = await fetch(`/api/runs/${id}/diagnose`)
+      const r = await fetch(backendPath(`/api/runs/${id}/diagnose`))
       setDiag(await r.json())
     } finally { setDiagLoading(false) }
   }

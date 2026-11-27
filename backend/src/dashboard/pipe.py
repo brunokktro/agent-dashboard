@@ -2,7 +2,7 @@
 
 - Output streams incrementally: the UI shows what the agent is doing (tool
   calls, progress) while it runs, not just the final answer.
-- Jobs persist to disk (<agents_dir>/pipe-jobs/), surviving backend restarts.
+- Jobs persist to disk (<state_root>/pipe-jobs/), surviving backend restarts.
 - Each step has a hard deadline (STEP_TIMEOUT).
 """
 
@@ -15,6 +15,7 @@ import os
 import re
 import time
 import uuid
+from pathlib import Path
 from typing import Annotated
 
 # PTY-based streaming is POSIX-only. On Windows (and any non-POSIX platform)
@@ -35,6 +36,7 @@ except ImportError:  # pragma: no cover - platform dependent
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from . import proxy_auth
 from .config import Settings, get_settings
 from .datastore import Datastore
 
@@ -64,7 +66,7 @@ class PipeRequest(BaseModel):
 
 
 def _jobs_dir(settings: Settings):
-    d = settings.agents_dir / "pipe-jobs"
+    d = settings.pipe_jobs_dir
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -99,6 +101,7 @@ async def _run_chain(settings: Settings, job_id: str) -> None:
                 proc = await asyncio.create_subprocess_exec(
                     "kiro-cli", "chat", "--agent", step.get("cli_name") or step["agent"],
                     "--no-interactive", "--trust-all-tools",
+                    env=proxy_auth.child_env(),
                     stdin=asyncio.subprocess.PIPE,
                     stdout=slave, stderr=slave,
                 )
@@ -120,6 +123,7 @@ async def _run_chain(settings: Settings, job_id: str) -> None:
                 proc = await asyncio.create_subprocess_exec(
                     "kiro-cli", "chat", "--agent", step.get("cli_name") or step["agent"],
                     "--no-interactive", "--trust-all-tools",
+                    env=proxy_auth.child_env(),
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT,
@@ -212,9 +216,14 @@ def pipe_status(job_id: str, settings: Annotated[Settings, Depends(get_settings)
     job = _jobs.get(job_id)
     if not job:
         # disk fallback: job from before a backend restart
+        if job_id != Path(job_id).name or job_id.startswith("."):
+            raise HTTPException(404, "job not found")
         path = _jobs_dir(settings) / f"{job_id}.json"
-        if path.exists():
-            job = json.loads(path.read_text())
+        # Pre-3.4 jobs lived under agents_dir: read them, write only the state root.
+        legacy = settings.legacy_pipe_jobs_dir / f"{job_id}.json"
+        source = path if path.exists() else legacy
+        if source.exists():
+            job = json.loads(source.read_text())
             if job.get("status") == "running":
                 # the process died with the old backend - mark honestly
                 job["status"] = "lost"

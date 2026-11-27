@@ -1,6 +1,6 @@
 [project]
 name = "agent-dashboard"
-version = "3.3.5"
+version = "3.4.0"
 description = "Local-first observability dashboard for AI agent ecosystems (runs, queue, schedule, health)"
 requires-python = ">=3.12"
 license = { text = "MIT" }
@@ -18,6 +18,8 @@ dev = [
     "freezegun>=1.5",
     "hypothesis>=6.115",
     "ruff>=0.8",
+    # release tooling: bin/catalog_repin.py validates the catalog against its schema
+    "jsonschema>=4.23",
 ]
 
 [build-system]

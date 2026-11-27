@@ -16,6 +16,8 @@ from fastapi.testclient import TestClient
 from dashboard.config import build_settings
 from dashboard.main import create_app
 
+from .conftest import direct_client
+
 
 def _client(monkeypatch, redirects: dict[str, str] | None = None) -> TestClient:
     monkeypatch.setenv("DASHBOARD_REDIRECTS", json.dumps(redirects or {}))
@@ -23,7 +25,7 @@ def _client(monkeypatch, redirects: dict[str, str] | None = None) -> TestClient:
     from dashboard import config
     config.get_settings.cache_clear()
     # follow_redirects=False: we are asserting the redirect itself, not its target
-    return TestClient(create_app(), follow_redirects=False)
+    return direct_client(create_app(), follow_redirects=False)
 
 
 def test_configured_path_redirects_to_its_new_home(monkeypatch):

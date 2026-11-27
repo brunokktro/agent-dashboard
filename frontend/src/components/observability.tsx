@@ -5,9 +5,10 @@ import {
 } from "recharts"
 import { useState } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { backendPath } from "@/lib/backend"
 
 async function fetchJson<T>(url: string): Promise<T> {
-  const r = await fetch(url)
+  const r = await fetch(backendPath(url))
   if (!r.ok) throw new Error(`${url}: ${r.status}`)
   return r.json()
 }

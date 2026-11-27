@@ -10,12 +10,19 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INIT_ECOSYSTEM = REPO_ROOT / "bin" / "init-ecosystem"
+
+# init-ecosystem and the .sh runners it writes are bash. On Windows the Python
+# runner templates it copies are executed directly instead (test_runners.py).
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason=(
+    "POSIX scaffolding contract: bin/init-ecosystem and run-agent.sh are bash; the Python "
+    "runner templates it copies are covered on Windows by test_runners.py"))
 
 
 @pytest.fixture()
@@ -96,3 +103,50 @@ def test_scaffolded_runner_is_non_interactive_even_without_caller_flags(scaffold
     assert r.returncode == 0, r.stderr
     argv = capture.read_text().splitlines()
     assert argv.count("--no-interactive") == 1, argv
+
+
+def test_scaffolds_both_runner_families_verbatim(scaffolded):
+    """The .py family is a byte-for-byte copy of scripts/runners - the files the
+    suite executes on every OS - so what Windows runs is what was tested."""
+    for f in ("run-agent.py", "run-scheduled.py"):
+        assert (scaffolded / "scripts" / f).read_bytes() == \
+            (REPO_ROOT / "scripts" / "runners" / f).read_bytes(), f
+    assert (scaffolded / "scripts" / "run-scheduled.sh").is_file()
+
+
+def test_rerun_never_overwrites_either_family(scaffolded):
+    edited = {f: f"# my edit to {f}\n" for f in
+              ("run-agent.sh", "run-scheduled.sh", "run-agent.py", "run-scheduled.py")}
+    for f, body in edited.items():
+        (scaffolded / "scripts" / f).write_text(body)
+    r = subprocess.run([str(INIT_ECOSYSTEM), "--runners"],
+                       env={**os.environ, "DASHBOARD_AGENTS_DIR": str(scaffolded)},
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    for f, body in edited.items():
+        assert (scaffolded / "scripts" / f).read_text() == body, f
+        assert f"KEPT    scripts/{f}" in r.stdout
+
+
+@pytest.mark.skipif(not __import__("shutil").which("sqlite3"),
+                    reason="bin/record-run needs sqlite3")
+@pytest.mark.parametrize("explicit", [False, True], ids=["legacy-sibling", "explicit-state"])
+def test_scaffolded_sh_runners_record_into_the_state_root(scaffolded, tmp_path, explicit):
+    """Parity with the Python runners: the row lands where the dashboard reads."""
+    import sqlite3
+
+    agents = scaffolded
+    (agents / "scripts" / "job.sh").write_text("#!/bin/sh\necho ran\nexit 3\n")
+    (agents / "scripts" / "job.sh").chmod(0o755)
+    state = tmp_path / ("private-state" if explicit else "agents-state")
+    env = {**os.environ, "DASHBOARD_AGENTS_DIR": str(agents), "DASHBOARD_DIR": str(REPO_ROOT)}
+    env.pop("DASHBOARD_STATE_DIR", None)
+    if explicit:
+        env["DASHBOARD_STATE_DIR"] = str(state)
+    r = subprocess.run([str(agents / "scripts" / "run-scheduled.sh"), "job", "job.sh", "30"],
+                       env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 3, r.stderr
+    conn = sqlite3.connect(state / "runs.db")
+    assert conn.execute("SELECT job_id, exit_code FROM runs").fetchall() == [("job", 3)]
+    conn.close()
+    assert not (agents / "runs.db").exists()

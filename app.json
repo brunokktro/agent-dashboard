@@ -1,6 +1,6 @@
 {
   "name": "agent-dashboard",
-  "version": "3.3.5",
+  "version": "3.4.0",
   "displayName": "Agent Dashboard",
   "description": "Local-first observability for your AI agent fleet: run history and health scores, day-by-hour heatmaps, P50/P95/P99 durations, failure diagnosis with probable-cause hints, work queue, scheduler view, live logs and real terminals. Observes the ecosystem it is pointed at (runs.db, queue/, schedule.json) and never fabricates it.",
   "author": "brunokktro",
@@ -56,7 +56,8 @@
     "entryPoint": "server.py",
     "type": "asgi",
     "port": "auto",
-    "healthCheck": "/healthz"
+    "healthCheck": "/healthz",
+    "signedPrincipal": true
   },
   "setup": {
     "onEnable": "if command -v node >/dev/null 2>&1; then node bin/ensure-bundles.mjs; else [ -f frontend/dist/index.html ] && [ -f ui/dist/index.mjs ]; fi",
@@ -88,6 +89,20 @@
         "stuck_after_minutes": {
           "type": "integer",
           "description": "Stuck queue item threshold (minutes)"
+        },
+        "state_location": {
+          "type": "string",
+          "enum": [
+            "app-data",
+            "ecosystem"
+          ],
+          "default": "app-data",
+          "description": "Where the dashboard writes its state. app-data (default): this app's own data dir, so a read-only agents dir works. ecosystem: the shared agents-state sibling the agent runners also use (needs it writable)"
+        },
+        "schedule_runner_reads_state": {
+          "type": "boolean",
+          "default": false,
+          "description": "Set true only if your scheduler reads the dashboard's schedule copy in its state dir; otherwise schedule edits are reported as not reaching the runner"
         }
       }
     }

@@ -2,19 +2,34 @@ import { useEffect, useRef } from "react"
 import { Terminal } from "@xterm/xterm"
 import { FitAddon } from "@xterm/addon-fit"
 import "@xterm/xterm/css/xterm.css"
+import { liveSocketsAvailable, PROXIED_SOCKETS_MESSAGE } from "@/lib/backend"
 
-export default function TerminalPane({
-  initialCommand,
-  fill = false,
-  broadcastChannel = false,
-  sessionId,
-}: {
+type TerminalPaneProps = {
   initialCommand?: string
   fill?: boolean
   broadcastChannel?: boolean
   /** stable id => PTY survives refresh/reconnect (server keeps it 15min) */
   sessionId?: string
-}) {
+}
+
+/** A PTY needs a WebSocket; behind the KiroCrew HTTP proxy there is none. */
+export default function TerminalPane(props: TerminalPaneProps) {
+  if (!liveSocketsAvailable()) {
+    return (
+      <div role="status" className={`flex items-center justify-center rounded-lg border border-dashed p-4 text-center text-sm text-muted-foreground ${props.fill ? "h-full" : "h-72"}`}>
+        {PROXIED_SOCKETS_MESSAGE}
+      </div>
+    )
+  }
+  return <LiveTerminalPane {...props} />
+}
+
+function LiveTerminalPane({
+  initialCommand,
+  fill = false,
+  broadcastChannel = false,
+  sessionId,
+}: TerminalPaneProps) {
   const hostRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {

@@ -4,8 +4,8 @@ import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { toast } from "sonner"
 import {
-  Check, CheckCircle2, ChevronDown, ChevronUp, ClipboardList, Copy, Loader,
-  MessageSquareText, Plus, Search, Trash2, TriangleAlert, X,
+  Archive, Check, CheckCircle2, ChevronDown, ChevronUp, CircleDot, ClipboardList, Copy, Loader,
+  MessageCircleQuestionMark, MessageSquareText, Plus, Search, Trash2, TriangleAlert, Unlink, X,
 } from "lucide-react"
 import { api } from "@/lib/api"
 import { Badge } from "@/components/ui/badge"
@@ -20,6 +20,10 @@ import {
 } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
+import { backendPath } from "@/lib/backend"
+import {
+  archivedChipLabel, noteStatusLabel, reviewNotesCounter, shownReviewNotes, splitReviewNotes,
+} from "@/lib/reviewNotes"
 
 interface Item {
   file: string
@@ -29,6 +33,30 @@ interface Item {
   priority: string
   created: string
   state?: string
+  /** review notes only: the state of the item the note documents */
+  status?: string
+  decision_pending?: boolean
+}
+
+/** Review-note state: always an icon AND a text label, never colour alone. */
+const NOTE_STATUS_ICON = {
+  open: CircleDot,
+  closed: Archive,
+  orphan: Unlink,
+  "decision pending": MessageCircleQuestionMark,
+} as const
+
+function NoteStatusBadge({ it }: { it: Item }) {
+  const label = noteStatusLabel(it.status, it.decision_pending)
+  if (!label) return null
+  const Icon = NOTE_STATUS_ICON[label as keyof typeof NOTE_STATUS_ICON]
+  return (
+    <Badge variant="outline" className={`gap-1 ${it.decision_pending ? "border-foreground/60 font-medium" : ""}`}
+      title={`Item status: ${label}`}>
+      <Icon className="size-3" aria-hidden="true" />
+      {label}
+    </Badge>
+  )
 }
 
 const AUTONOMY_TONE: Record<string, string> = {
@@ -62,6 +90,7 @@ function ItemCard({ it, onOpen, drag }: {
     >
       <div className="text-sm font-medium leading-snug">{it.title}</div>
       <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+        <NoteStatusBadge it={it} />
         {it.autonomy && (
           <Badge variant="secondary" className={`border-0 ${AUTONOMY_TONE[it.autonomy] ?? ""}`}>
             {it.autonomy}
@@ -114,7 +143,7 @@ function ItemReader({ item, bucket, siblings, onNavigate, onClose }: {
   const { data } = useQuery({
     queryKey: ["backlog-item", bucket, item.file],
     queryFn: () =>
-      fetch(`/api/backlog/item?bucket=${bucket}&file=${encodeURIComponent(item.file)}`)
+      fetch(backendPath(`/api/backlog/item?bucket=${bucket}&file=${encodeURIComponent(item.file)}`))
         .then((r) => r.json()),
   })
   const [active, setActive] = useState(0)
@@ -167,7 +196,7 @@ function ItemReader({ item, bucket, siblings, onNavigate, onClose }: {
   }
 
   const act = async (path: string, body: object, done: string) => {
-    const r = await fetch(path, {
+    const r = await fetch(backendPath(path), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ file: item.file, ...body }),
@@ -201,6 +230,7 @@ function ItemReader({ item, bucket, siblings, onNavigate, onClose }: {
             )}
           </div>
           <DialogDescription className="flex flex-wrap items-center gap-2">
+            <NoteStatusBadge it={item} />
             {item.autonomy && (
               <Badge variant="secondary" className={`border-0 ${AUTONOMY_TONE[item.autonomy] ?? ""}`}>
                 {item.autonomy}
@@ -348,7 +378,7 @@ function NewItem({ agents, onCreated }: { agents: string[]; onCreated: () => voi
     if (!title.trim()) return
     setBusy(true)
     try {
-      const r = await fetch("/api/backlog/create", {
+      const r = await fetch(backendPath("/api/backlog/create"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title, body, priority, agent }),
@@ -447,7 +477,7 @@ export default function BacklogPage() {
   const qc = useQueryClient()
   const { data } = useQuery({
     queryKey: ["backlog"],
-    queryFn: () => fetch("/api/backlog").then((r) => r.json()),
+    queryFn: () => fetch(backendPath("/api/backlog")).then((r) => r.json()),
   })
   // shares the ["overview"] cache with the rest of the app - no extra request
   const { data: overview } = useQuery({ queryKey: ["overview"], queryFn: api.overview })
@@ -455,6 +485,8 @@ export default function BacklogPage() {
   const [search, setSearch] = useState("")
   const [facet, setFacet] = useState<string>("")
   const [open, setOpen] = useState<{ item: Item; bucket: string } | null>(null)
+  // closed items' notes are history: collapsed until asked for
+  const [showArchived, setShowArchived] = useState(false)
   const dragFile = useRef<string | null>(null)
   const [dragging, setDragging] = useState<string | null>(null)
 
@@ -469,7 +501,7 @@ export default function BacklogPage() {
     files.splice(from, 1)
     const to = files.indexOf(target)
     files.splice(to < 0 ? files.length : to, 0, moved)
-    const r = await fetch("/api/backlog/reorder", {
+    const r = await fetch(backendPath("/api/backlog/reorder"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ files }),
@@ -498,11 +530,14 @@ export default function BacklogPage() {
 
   if (!data) return null
 
+  const notes = splitReviewNotes<Item>(data.review_notes)
+  const notesFiltered = { visible: filter(notes.visible), archived: filter(notes.archived) }
+
   const cols = [
     { key: "active", label: "Active backlog", icon: ClipboardList, items: filter(data.active as Item[]) },
     { key: "running", label: "Running", icon: Loader, items: filter((data.running ?? []) as Item[]) },
     { key: "failed", label: "Failed", icon: TriangleAlert, items: filter((data.failed ?? []) as Item[]) },
-    { key: "review_notes", label: "Review notes", icon: MessageSquareText, items: filter((data.review_notes ?? []) as Item[]) },
+    { key: "review_notes", label: "Review notes", icon: MessageSquareText, items: shownReviewNotes(notesFiltered, showArchived) },
     { key: "done", label: "Done", icon: CheckCircle2, items: filter((data.done as Item[])).slice(0, 40) },
   ].filter((c) => c.items.length > 0 || ["active", "review_notes", "done"].includes(c.key))
 
@@ -537,10 +572,30 @@ export default function BacklogPage() {
             <div className="flex items-center gap-2 border-b px-3 py-2.5">
               <Icon className="size-4 text-muted-foreground" />
               <span className="text-sm font-medium">{label}</span>
-              <Badge variant="secondary" className="ml-auto tabular-nums">{items.length}</Badge>
+              <Badge variant="secondary" className="ml-auto tabular-nums">
+                {key === "review_notes"
+                  ? reviewNotesCounter(notesFiltered.visible.length, notesFiltered.archived.length)
+                  : items.length}
+              </Badge>
             </div>
+            {key === "review_notes" && notesFiltered.archived.length > 0 && (
+              <div className="border-b px-3 py-1.5">
+                <button type="button" onClick={() => setShowArchived((v) => !v)}
+                  aria-pressed={showArchived} aria-controls="review-notes-list"
+                  title={showArchived ? "Hide notes of closed items" : "Show notes of closed items"}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-colors ${
+                    showArchived ? "border-foreground font-medium" : "hover:bg-muted"
+                  }`}>
+                  <Archive className="size-3" aria-hidden="true" />
+                  {archivedChipLabel(notesFiltered.archived.length)}
+                  {showArchived
+                    ? <ChevronUp className="size-3" aria-hidden="true" />
+                    : <ChevronDown className="size-3" aria-hidden="true" />}
+                </button>
+              </div>
+            )}
             <ScrollArea className="min-h-0 flex-1">
-              <div className="space-y-2 p-2">
+              <div className="space-y-2 p-2" id={key === "review_notes" ? "review-notes-list" : undefined}>
                 {items.map((it) => (
                   <ItemCard key={it.file} it={it}
                     onOpen={() => setOpen({ item: it, bucket: key })}

@@ -10,17 +10,62 @@ Agent Dashboard owns navigation and sidecar health, then embeds the complete ups
 Pizza tab. This avoids copying or forking 72,000 lines of Pizza Bot UI/runtime into the dashboard.
 
 ```text
-Agent Dashboard :7780 /pizza
+Agent Dashboard /pizza (standalone :7780, or KiroCrew /apps/agent-dashboard/api/ui/pizza)
   -> GET /api/pizza/status
-  -> iframe, full Pizza web app
-Pizza Bot :7782
+  -> iframe /api/pizza/ui/  (same origin, relayed by the Dashboard backend)
+Pizza Bot 127.0.0.1:7782
   -> Hono API + HTTP/SSE
   -> DeepAgents/LangGraph
   -> ~/.kiro/agents-state/pizza-bot
 ```
 
-The iframe is an isolation boundary, not an unauthenticated remote embed. Both services bind only to
-`127.0.0.1`. The Dashboard adapter rejects non-loopback `DASHBOARD_PIZZA_URL` values.
+Both services bind only to `127.0.0.1`. The browser never receives the sidecar's address: the status
+payload carries `ui_path` (`/api/pizza/ui/`), not a loopback URL.
+
+## Same-origin proxy
+
+`/api/pizza/ui/` and `/api/pizza/ui/{path}` relay to the one upstream `DASHBOARD_PIZZA_URL` names
+(loopback HTTP only, no path or credentials). The browser chooses a path below it and nothing else:
+
+- **Path.** Printable ASCII, no backslash, no NUL, no `.`/`..`/empty segment, no encoded `/`, `\` or
+  NUL, and nothing still percent-encoded after one decode. Refused paths answer 400 and never reach
+  the sidecar. Every policy below is decided on that once-decoded path, the form the sidecar routes
+  on, so `%70izza-config.js` is `pizza-config.js`. The query string is relayed as-is; it cannot
+  change the host.
+- **Methods.** GET, HEAD, POST, PUT, PATCH and DELETE, bodies byte for byte. Writes still pass the
+  outer request gate first: same-origin standalone, a signed owner-session request behind KiroCrew.
+- **Credentials.** `Cookie`, `Authorization`, `Proxy-Authorization`, `Origin`, `Referer`,
+  `Forwarded`, `X-Forwarded-*`, every `X-KiroCrew-*` and hop-by-hop header (plus any named in
+  `Connection`) are dropped. When the sidecar runs with `PIZZA_API_TOKEN`, the backend reads it from
+  the sidecar's loopback `/pizza-config.js` (4 KiB cap, only the exact
+  `window.__PIZZA_CONFIG__ = {...};` assignment is parsed, cached 30 s) and adds
+  `Authorization: Bearer` server-side. The token never reaches the browser, a log or an error: any
+  relayed body, stream chunk or header that contains it fails closed with a 502. In a stream, bytes
+  that could begin the token are held until the next chunk decides, so no part of it is ever sent.
+- **Browser config.** `pizza-config.js` is synthesized: `apiBase` is the absolute proxied mount
+  (`/api/pizza/ui` standalone, `/apps/agent-dashboard/api/pizza/ui` behind KiroCrew; the Pizza app
+  resolves `apiBase` against the origin, so a relative `./` would point at the origin root) and
+  there is no `apiToken`. Every spelling of that path is answered here and never relayed; writes to
+  it answer 405.
+- **Index.** Root-absolute `src`/`href` (`/pizza-config.js`, icons) are rewritten to `./`, and the
+  inline theme script gets a per-response nonce, so the CSP keeps `script-src 'self' 'nonce-...'`
+  without `'unsafe-inline'`.
+- **Responses.** Redirects are never followed and answer 502 without `Location`. Only content
+  headers are relayed (no `Set-Cookie`, CORS or the sidecar's own framing policy). Non-stream bodies
+  are capped at 16 MiB, requests at 12 MiB (behind KiroCrew the gate already caps at 8 MiB).
+  HTML, every XML type (`text/xml`, `application/xml`, any `*+xml`: RSS, XSLT, XHTML), SVG and
+  JavaScript outside the app shell and its `assets/` are served as an `application/octet-stream`
+  attachment with `CSP: sandbox`.
+- **Streams.** `text/event-stream` responses (`/threads/events`, run streams) are relayed unbuffered
+  with a 60 s idle bound; the sidecar heartbeats every 15 s, under the gateway's 60 s idle cut. Each
+  stream has its own reader thread (never the shared worker pool), the browser is checked between
+  chunks and every 0.5 s, and the upstream socket is shut down when the browser leaves, on error or
+  on cancellation, so no upstream connection outlives its tab.
+- **Timeouts.** 2 s connect, 30 s read for ordinary requests. A down sidecar answers 502 without its
+  address.
+
+Known gap, owned by Pizza Bot: its theme bridge accepts only the `localhost:7780` and
+`127.0.0.1:7780` parent origins, so behind KiroCrew the embedded inbox keeps its own theme.
 
 ## Mail semantics
 
@@ -70,7 +115,7 @@ the upstream base it applies to. A checkout without it renders an inbox nothing 
 
 - Loopback only. Never bind to `0.0.0.0`.
 - No default filesystem grant. Add individual roots read-only unless a workflow requires writes.
-- Do not place bearer tokens in URLs.
+- Do not place bearer tokens in URLs. The Dashboard proxy injects the sidecar bearer server-side.
 - MCP servers and plugins execute as the local user and require review before installation.
 - Routine thread content and customer data stay out of Dashboard logs.
 

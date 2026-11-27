@@ -5,6 +5,10 @@ import { defineConfig } from "vite"
 
 // https://vite.dev/config/
 export default defineConfig({
+  // Relative asset URLs: the same build is served at / (standalone) and at
+  // /apps/<name>/api/ui/ (KiroCrew proxy). The backend rewrites the shell's
+  // "./" to the right prefix per request; chunks resolve against import.meta.url.
+  base: "./",
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {

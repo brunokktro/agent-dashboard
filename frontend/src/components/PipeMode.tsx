@@ -10,6 +10,7 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog"
 import { StatusBadge } from "@/components/shared"
+import { backendPath } from "@/lib/backend"
 
 interface Step { agent: string; status: string; output: string; received?: string }
 
@@ -25,7 +26,7 @@ export default function PipeMode({ agents: agentsProp }: { agents: string[] }) {
   const poll = (id: string) => {
     if (timer.current) clearInterval(timer.current)
     timer.current = setInterval(async () => {
-      const r = await fetch(`/api/pipe/${id}`)
+      const r = await fetch(backendPath(`/api/pipe/${id}`))
       if (!r.ok) { if (timer.current) clearInterval(timer.current); localStorage.removeItem("pipe-job"); return }
       const s = await r.json()
       setSteps(s.steps); setJobStatus(s.status)
@@ -48,7 +49,7 @@ export default function PipeMode({ agents: agentsProp }: { agents: string[] }) {
   const run = async () => {
     const list = chain.filter(Boolean)
     if (!prompt.trim() || list.length === 0) return
-    const r = await fetch("/api/pipe/start", {
+    const r = await fetch(backendPath("/api/pipe/start"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ prompt, agents: list }),

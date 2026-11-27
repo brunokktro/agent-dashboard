@@ -27,14 +27,14 @@ This dashboard is the observability half of that missing layer: not a wrapper ar
 
 - **macOS** - fully supported.
 - **Linux** - fully supported (validated end-to-end on Ubuntu 24.04 / EC2).
-- **Windows** - via WSL2 (the terminals and pipe mode use Unix PTYs). Note: WSL2 shuts a distro down when its last process exits, so run the server in a session you keep open (a terminal window, `tmux`, or a systemd unit with `systemd=true` in `/etc/wsl.conf`).
+- **Windows** - native for the backend, the Run buttons and recorded runs (the full backend suite runs on a native Windows CI job with Python 3.12; platform-specific tests skip with the contract they cover). The Console terminal needs a Unix PTY, so on native Windows it says so and closes; use WSL2 for it. Note for WSL2: WSL2 shuts a distro down when its last process exits, so run the server in a session you keep open (a terminal window, `tmux`, or a systemd unit with `systemd=true` in `/etc/wsl.conf`).
 
 ## Feature tour
 
 | | |
 |---|---|
 | **Agents** - searchable grid with health scores, trends and one-click run/terminal | ![Agents](docs/img/agents.png) |
-| **Board** - work-items kanban (running / pending / failed / done) with retry, cancel and detail panel; Pending cards show priority while execution uses priority then FIFO and the view stays newest-first. Discarded backlog items move to the configurable `Downloads/ToDelete/backlog-deleted/`, never an internal permanent trash | ![Board](docs/img/queue.png) |
+| **Board** - work-items kanban (running / pending / failed / done) with retry, cancel and detail panel; Pending cards show priority while execution uses priority then FIFO and the view stays newest-first. Discarded backlog items move to the configurable `Downloads/ToDelete/backlog-deleted/`, never an internal permanent trash. The Review notes column shows only notes that still wait on someone (item open or orphan, or an explicit `decision-pending: <who>` / `## Decisão pendente` marker); notes of closed items sit behind an `Archived (N)` chip, as a read filter that never moves or rewrites a note | ![Board](docs/img/queue.png) |
 | **Health** - day×hour activity heatmap (failure-tinted) + worst-first score cards | ![Health](docs/img/health.png) |
 | **Supervisor** - clickable KPI filters, "up next" countdowns, cron in plain English | ![Supervisor](docs/img/supervisor.png) |
 | **Console** - multi-terminal grid, agent chat sessions that survive refreshes, broadcast bar | ![Console](docs/img/console.png) |
@@ -47,7 +47,7 @@ Per-agent observability: 30-day P50/P95/P99 duration percentiles and success-rat
 
 ## Quick start
 
-Requirements: Python 3.12+, [uv](https://docs.astral.sh/uv/), Node 20+, `sqlite3` CLI (only needed by `bin/record-run`).
+Requirements: Python 3.12+, [uv](https://docs.astral.sh/uv/), Node 20+, `sqlite3` CLI (only needed by the bash `bin/record-run`; `bin/record-run.py` needs nothing beyond Python).
 
 <details><summary>Debian/Ubuntu one-liner (including WSL2)</summary>
 
@@ -82,11 +82,19 @@ bin/record-run nightly-backup ./backup.sh
 bin/record-run lint-check npm run lint
 ```
 
+On Windows, or anywhere without bash and the `sqlite3` CLI, use the stdlib twin with the same contract and the same rows: `python bin/record-run.py [--timeout SEC] <job-id> <command> [args...]` (`--timeout` kills the command and every process it started, then exits 124).
+
 Works from cron, launchd, Makefiles, CI, Claude Code hooks. Recorded runs appear everywhere: Overview, Health, heatmap, diagnosis.
 
 ### Run it as a KiroCrew app
 
-If you use [KiroCrew](https://kiro.dev/docs/crew/), this dashboard is also packaged as a **Crew App** - the `app.json` at the repo root is the manifest. Installed as an app, it shows up in the Crew sidebar with everything working (terminals and live streams included), the backend is spawned and health-checked by the gateway on an automatic port, and **no Node or manual build is needed** - the built UI ships in the repo.
+If you use [KiroCrew](https://kiro.dev/docs/crew/), this dashboard is also packaged as a **Crew App** - the `app.json` at the repo root is the manifest. Installed as an app, it shows up in the Crew sidebar, the backend is spawned and health-checked by the gateway on an automatic port, and **no Node or manual build is needed** - the built UI ships in the repo.
+
+**How the page reaches the backend.** The sidebar page frames the SPA **same-origin through the gateway's signed HTTP proxy**, at `/apps/agent-dashboard/api/ui/`. The gateway forwards `/apps/agent-dashboard/api/<path>` to the backend's `/api/<path>` and signs each request, so the browser never talks to the backend's loopback port. That is what makes the dashboard usable when KiroCrew itself is reached remotely, and it is the only path managed mode accepts: a direct request to the port is refused even with a forged `Host`/`Origin`. The SPA detects the mount once at boot (`frontend/src/lib/backend.ts`) and sends every API call, the live log SSE stream (`/api/logs/stream/<file>`) and the router basename through it, so no page carries its own prefix. The shell and its assets carry a strict `Content-Security-Policy` (`script-src 'self'`, `connect-src 'self'`, `frame-ancestors 'self'`, `object-src`/`base-uri 'none'`), `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`; there is no CORS header.
+
+> **Managed-mode limitation: no terminals.** The KiroCrew proxy carries HTTP and SSE, not WebSocket, and managed mode refuses direct WebSocket upgrades (another local process could forge `Host`/`Origin`). Inside KiroCrew the **Console terminals, the agent-page terminal and the live push-event channel are therefore off**, each with an explicit message. Data still refreshes by polling, the live log tail works over SSE, and Pipe mode works over plain HTTP. Run the dashboard standalone to use terminals.
+
+The Pizza tab works the same way: the backend relays the loopback sidecar under `/api/pizza/ui/` (see [`docs/pizza.md`](docs/pizza.md#same-origin-proxy)).
 
 > **In the App Store:** agent-dashboard is listed in the official catalog, [kirodotdev/KiroCrewApps](https://github.com/kirodotdev/KiroCrewApps) (added in [#46](https://github.com/kirodotdev/KiroCrewApps/pull/46)), pinned to the `release` branch. Install it from the App Store tab: no clone, no Node and no uv on the target machine. The gateway installs the Python requirements into the app's own data dir on first start, and enabling the app registers the `agent-dashboard-troubleshooting` skill, so KiroCrew's diagnose chat knows the install paths, the backend log and the known failures.
 
@@ -96,6 +104,8 @@ If you use [KiroCrew](https://kiro.dev/docs/crew/), this dashboard is also packa
 bin/make-release            # build, sanitize, publish release, tag source, verify blob hashes
 bin/make-release --dry-run  # build and scan the exact tree without publishing
 bin/make-release --dry-run --output /path/to/tree  # preserve that validated tree for an install test
+bin/make-release --no-catalog  # publish, but skip the catalog re-pin PR
+bin/catalog-repin --version X.Y.Z --ref <release sha> [--dry-run]  # (re)run only the catalog step
 ```
 
 Before any GitHub write, `make-release` mounts `main` plus both fresh bundles, validates the
@@ -108,7 +118,18 @@ and a tar archive of it. Site-specific customer names can be supplied without co
 1. Bump the version in `app.json`, `backend/pyproject.toml` and `backend/src/dashboard/__init__.py` (a test fails if they drift).
 2. `bin/release-notes --save` - writes `docs/releases/<version>.md`: the commits behind the release, grouped by type. That is the internal record.
 3. Curate the user-facing entry in [`CHANGELOG.md`](CHANGELOG.md) from it.
-4. `bin/make-release` - publishes the `release` branch and creates the `v<version>` git tag on the source commit. An existing tag is never moved: a published version is immutable.
+4. `bin/make-release` - publishes the `release` branch and creates the `v<version>` git tag on the source commit. An existing tag is never moved: a published version is immutable. Push first: it refuses, before any write, when `origin/main` does not contain the local source.
+5. Still inside `bin/make-release`, and only after `verification: ALL MATCH`: the catalog re-pin. It opens (or updates) exactly **one** pull request on [kirodotdev/KiroCrewApps](https://github.com/kirodotdev/KiroCrewApps) that moves `source.ref` of the `agent-dashboard` entry to the new release commit.
+
+**How the catalog re-pin works** (`bin/catalog_repin.py`, CLI `bin/catalog-repin`). It uses only the GitHub REST and Git Data APIs: no clone, no `git push`.
+
+- **Built on upstream, not on the fork.** The branch `agent-dashboard-<version>` in the contributor fork is a commit whose parent is the current upstream `main`, so a fork that is far behind does not matter and the fork's own `main` is never touched.
+- **Deduplicated before any write.** Every open and closed PR is read, matched by exact head branch and by `agent-dashboard` in the title or body, and the ref each one pins is read from its head commit. Upstream `main` or a merged PR already pins the ref: no-op. An open PR already pins it: no-op, and the URL is printed. An open PR for the same version with another ref: its branch moves, the PR follows, no new PR. An open PR for another version is left untouched. Right before creating, the exact head is checked once more.
+- **Only `source.ref` changes.** The registry is rewritten in the exact form of upstream `tools/format.py` (`json.dumps(indent=2)` plus a newline), reproduced locally and never executed. An upstream file not already in that form is refused instead of reflowed. In an isolated temp dir the tool checks the JSON parses, exactly one app changed and only its `source.ref`, the text diff is one line, the ref is 40-hex, and the file validates against the upstream `schema/authored-registry.schema.json` (data only, when `jsonschema` is installed). It also refuses a ref whose `app.json` declares another version, and a version older than the one `main` pins.
+- **Public-content gate.** The PR title, body and commit message pass `bin/scan-release` and a filter for internal terms before they are sent.
+- **Verified after writing.** The branch must point at the new commit, the file on it must carry the expected blob SHA and bytes, and the PR head must equal the commit.
+
+`--dry-run` makes zero writes: it runs discovery and dedup, prints the decision, the one-line diff and the checks. `bin/make-release --dry-run` runs the same discovery with the ref still unknown. `--no-catalog` skips the step explicitly. When the catalog step fails after a published release, the release and tag stay as they are, the command exits `3`, and it prints `bin/catalog-repin --version X --ref SHA`. The retry is idempotent: run it again after a success and it is a no-op that prints the PR URL.
 
 Until then (or for development), install from a local clone:
 
@@ -175,7 +196,9 @@ Everything is environment-driven - no hardcoded paths.
 
 | Env var | Default | Description |
 |---------|---------|-------------|
-| `DASHBOARD_AGENTS_DIR` | `~/.kiro/agents` | Root of the observed ecosystem |
+| `DASHBOARD_AGENTS_DIR` | `~/.kiro/agents` | Root of the observed ecosystem (specs, configs, runner scripts, schedule source) |
+| `DASHBOARD_STATE_DIR` | _(unset)_ | Writable root for everything the dashboard writes. Unset: the `agents-state` sibling of `DASHBOARD_AGENTS_DIR`, as before. Set: `DASHBOARD_AGENTS_DIR` is only read and may be a read-only mount - see [Writable state vs the observed dir](#writable-state-vs-the-observed-dir) |
+| `DASHBOARD_SCHEDULE_RUNNER_READS_STATE` | `false` | Declare that your scheduler reads `$DASHBOARD_STATE_DIR/schedule.json`. Without it, schedule edits under an explicit state dir are reported as not reaching the runner |
 | `DASHBOARD_PORT` | `7780` | HTTP port |
 | `DASHBOARD_SUPERVISOR_SERVICE` | _(empty)_ | launchd/systemd service name for supervisor status |
 | `DASHBOARD_BIG_LOG_MB` | `50` | Large-log alert threshold |
@@ -185,9 +208,26 @@ Everything is environment-driven - no hardcoded paths.
 | `DASHBOARD_UPSTREAM_REPO` | `brunokktro/agent-dashboard` | `owner/name` checked by the header's update button; empty disables the check |
 | `DASHBOARD_EXTRA_HINTS` | `[]` | Site-specific failure hints for the run diagnosis, JSON list of `[regex, hint]` pairs matched against the failing run's log (e.g. `'[["corp-sso","SSO expired - re-authenticate"]]'`) - keeps internal tool names out of the code |
 | `DASHBOARD_REDIRECTS` | `{}` | Paths this dashboard no longer serves, mapped to where they now live: `{"/old-page": "http://localhost:7781/old-page"}`. Answers 307 so a bookmark never dead-ends. |
-| `DASHBOARD_PIZZA_URL` | `http://127.0.0.1:7782` | Loopback-only Pizza Bot sidecar shown in the `/pizza` tab. Non-loopback values are rejected. |
+| `DASHBOARD_PIZZA_URL` | `http://127.0.0.1:7782` | Loopback-only Pizza Bot sidecar, relayed same-origin under `/api/pizza/ui/` for the `/pizza` tab. Non-loopback values, and values with a path or credentials, are rejected. |
 
-Running under an app host (e.g. as a KiroCrew app) the backend gets a minimal environment, so `DASHBOARD_*` vars cannot reach it. There, the host's per-app settings file is the configuration channel: `$KIROCREW_HOME/apps/agent-dashboard/data/config.json` (editable via the host's `PUT /api/apps/agent-dashboard/config`), accepting `exclude_agents`, `extra_hints`, `big_log_mb`, `stuck_after_minutes`, `job_agent_overrides` and `agent_deps` with the same shapes as the env vars. Recognized keys override the environment; the file is optional.
+Running under an app host (e.g. as a KiroCrew app) the backend gets a minimal environment, so `DASHBOARD_*` vars cannot reach it. There, the host's per-app settings file is the configuration channel: `$KIROCREW_HOME/apps/agent-dashboard/data/config.json` (editable via the host's `PUT /api/apps/agent-dashboard/config`), accepting `exclude_agents`, `extra_hints`, `big_log_mb`, `stuck_after_minutes`, `job_agent_overrides`, `agent_deps` and `schedule_runner_reads_state` with the same shapes as the env vars, plus `state_location` (below). Recognized keys override the environment; the file is optional.
+
+### Writable state vs the observed dir
+
+Every file the dashboard writes derives from ONE writable root, the state root: `runs.db` and its SQLite side files, `logs/` (ad-hoc run logs, `ack-alerts.json`), `locks/`, `queue/`, `pipe-jobs/`, `backlog/` and the schedule copy. `DASHBOARD_AGENTS_DIR` only feeds reads: agent specs, kiro-cli configs, `scripts/` (runners, A2A scripts) and `scripts/schedule.json`.
+
+| Mode | State root | Notes |
+|------|------------|-------|
+| Standalone, `DASHBOARD_STATE_DIR` unset | `<agents_dir>/../agents-state` | Unchanged default, shared with the ecosystem's runners. Schedule edits still write `scripts/schedule.json` in place |
+| Standalone, `DASHBOARD_STATE_DIR` set | that dir | `agents_dir` can be read-only |
+| KiroCrew app, no config | `$KIROCREW_HOME/apps/$KIROCREW_APP_NAME/data` | The app's own data dir: a read-only `~/.kiro/agents` mount works with zero config |
+| KiroCrew app, `"state_location": "ecosystem"` | `<agents_dir>/../agents-state` | Back to observing the ecosystem's own `runs.db`, queue and logs (needs that dir writable) |
+
+The host config file accepts only `state_location` (`app-data` or `ecosystem`), never a path: that file is editable from the app UI, and a free path there would let the UI point writes anywhere on the host. A path comes only from the operator's environment (`DASHBOARD_STATE_DIR`), which wins over the host default.
+
+**What a separate state root means.** It is the dashboard's own state. Runs your runners record into the ecosystem's `agents-state/runs.db` do not show up in it, items enqueued here are not seen by the ecosystem's dispatcher, and canceling an A2A item is refused (the canonical `queue_lifecycle.py` arbitrates the ecosystem queue and writes the audit under `agents_dir`). Use `state_location: ecosystem`, or set `DASHBOARD_STATE_DIR` to the dir your runners use, when you want the shared view.
+
+**Schedule.** With an explicit state root, `scripts/schedule.json` is never written. The first toggle or cron edit copies it atomically to `<state root>/schedule.json`, and from then on the dashboard reads and edits that copy. Your scheduler keeps reading the source, so the edit does NOT change what runs: the toggle/cron response carries `applies_to_runner: false` with a warning, `capabilities.schedule_edits_reach_runner` is `false`, and the Overview raises a warning while the copy differs from the source. To make edits effective, point the scheduler at the state copy and set `schedule_runner_reads_state: true`, or apply the change to the source yourself.
 
 ## Runner scripts - the two optional execution hooks
 
@@ -195,7 +235,7 @@ Fastest path: `bin/init-ecosystem` scaffolds them for you (and can install the s
 
 ```bash
 bin/init-ecosystem             # report what is missing; writes nothing
-bin/init-ecosystem --runners   # scaffold run-agent.sh + run-scheduled.sh (+ empty schedule.json)
+bin/init-ecosystem --runners   # scaffold run-agent.{sh,py} + run-scheduled.{sh,py} (+ empty schedule.json)
 bin/init-ecosystem --service   # launchd (macOS) or systemd --user (Linux) unit, so it survives a reboot
 bin/init-ecosystem --all       # both
 bin/init-ecosystem --runners --force   # refresh the templates, moving yours to <file>.bak-<timestamp>
@@ -203,7 +243,16 @@ bin/init-ecosystem --runners --force   # refresh the templates, moving yours to 
 
 Works the same on a **fresh clone and on an install you already have running** - if you cloned before this script existed, `git pull` and run it. Re-running is safe: existing files are reported as `KEPT` and never silently overwritten; `--force` backs yours up first, so nothing is ever lost.
 
-The scaffolded runners assume kiro-cli and wrap each run with `bin/record-run`, which is what makes it appear in the dashboard - edit the one `RUN=` line for your own setup.
+The scaffolded runners assume kiro-cli and wrap each run with `bin/record-run` (`.sh`) or `bin/record-run.py` (`.py`), which is what makes it appear in the dashboard - edit the `RUN=` line (`.sh`) or `build_run()` (`.py`) for your own setup.
+
+**Which runner the Run button uses** is decided by platform, never guessed:
+
+| Platform | Agent Run | Job Run |
+|----------|-----------|---------|
+| macOS / Linux | `run-agent.sh` if present (unchanged), else `run-agent.py` | `run-scheduled.sh` if present, else `run-scheduled.py` |
+| Windows | `run-agent.py` only - a `.sh` is never executed | `run-scheduled.py` only |
+
+A `.py` runner is started as `<the dashboard's python> run-agent.py ...`, so it needs no exec bit and no shebang. On native Windows, without bash, copy the two templates by hand: `copy scripts\runners\*.py %USERPROFILE%\.kiro\agents\scripts\`. `run-scheduled.py` starts a job script by type: `.py` with Python, `.ps1` with PowerShell, `.sh` on POSIX only (on Windows it exits 126 naming the `.py`/`.ps1` to provide), anything else directly.
 
 ### Starter agents and jobs - so day one is not empty
 
@@ -241,10 +290,12 @@ The dashboard **observes** your ecosystem; it does not ship an agent runtime. Th
 
 | Script | Called by | Contract |
 |--------|-----------|----------|
-| `run-agent.sh <agent-name> run --no-interactive` | the Run button on an agent | executes the agent once; stdout/stderr are captured to `logs/adhoc-<agent>-<stamp>.log`. `<agent-name>` is the filename stem (the dashboard identity); when the agent's `.json` config carries a different internal `name`, it arrives as the `AGENT_CLI_NAME` env var - use it for `kiro-cli chat --agent`, since kiro-cli resolves by the internal name |
-| `run-scheduled.sh <job-id> <script> <timeout-sec>` | the Run button on a scheduled job | executes the job the same way the scheduler would (and should record the run into `runs.db`, e.g. via `bin/record-run`) |
+| `run-agent.sh <agent-name> run --no-interactive` (or `run-agent.py`, see the table above) | the Run button on an agent | executes the agent once; stdout/stderr are captured to `logs/adhoc-<agent>-<stamp>.log`. `<agent-name>` is the filename stem (the dashboard identity); when the agent's `.json` config carries a different internal `name`, it arrives as the `AGENT_CLI_NAME` env var - use it for `kiro-cli chat --agent`, since kiro-cli resolves by the internal name |
+| `run-scheduled.sh <job-id> <script> <timeout-sec>` (or `run-scheduled.py`) | the Run button on a scheduled job | executes the job the same way the scheduler would (and should record the run into `runs.db`, e.g. via `bin/record-run`) |
 
-If a script is absent, the Run buttons render **disabled**, with a tooltip naming the file you need - the API also answers `503` with the same detail for anyone calling it directly. Everything else (Overview, Health, Logs, Queue, diagnosis) works without them. A minimal `run-agent.sh` for kiro-cli users:
+Both runners get `DASHBOARD_AGENTS_DIR` (where to read specs and scripts), `DASHBOARD_STATE_DIR` (the state root, where the dashboard reads `runs.db`) and `DASHBOARD_DIR` (defaults to the running checkout, for `bin/record-run`). Record into the state root - `AGENTS_DIR="$DASHBOARD_STATE_DIR" bin/record-run ...` - or the run lands somewhere the dashboard never reads; the scaffolded runners do this. No child the dashboard starts (runners, Pipe chains, terminals) inherits the gateway credential `KIROCREW_PROXY_SECRET` or anything derived from it.
+
+If a script is absent, the Run buttons render **disabled**, with a tooltip naming the file you need - the API also answers `503` naming the runner this platform expects (`run-agent.py` on Windows) for anyone calling it directly. Everything else (Overview, Health, Logs, Queue, diagnosis) works without them. A minimal `run-agent.sh` for kiro-cli users:
 
 ```bash
 #!/usr/bin/env bash
@@ -252,11 +303,11 @@ If a script is absent, the Run buttons render **disabled**, with a tooltip namin
 exec kiro-cli chat --agent "${AGENT_CLI_NAME:-$1}" --no-interactive
 ```
 
-Wrap it with `bin/record-run "$1" ...` if you also want the run to land in `runs.db`.
+Wrap it with `AGENTS_DIR="$DASHBOARD_STATE_DIR" bin/record-run "$1" ...` if you also want the run to land in `runs.db`. `bin/record-run.py --timeout SEC` kills the command and every process it started (its process group; `taskkill /T` on Windows), then exits 124.
 
 ## Data contracts
 
-The dashboard reads, under `DASHBOARD_AGENTS_DIR`:
+The dashboard reads the artifacts below. `scripts/schedule.json` and `*.md`/`*.json` live under `DASHBOARD_AGENTS_DIR`; `runs.db`, `queue/` and `locks/` live under the state root (see [Writable state vs the observed dir](#writable-state-vs-the-observed-dir)):
 
 | Artifact | Shape |
 |----------|-------|

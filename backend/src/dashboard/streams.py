@@ -37,6 +37,7 @@ except ImportError:  # pragma: no cover - platform dependent
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 
+from . import proxy_auth
 from .config import Settings, get_settings
 from .guard import websocket_allowed
 
@@ -69,6 +70,14 @@ def log_tail(name: str, settings: Annotated[Settings, Depends(get_settings)], li
     return {"name": name, "lines": content[-lines:], "size_kb": path.stat().st_size // 1024}
 
 
+# An SSE comment every this many idle seconds. The KiroCrew proxy cuts a
+# response body that stays silent for 60 s, so a quiet log must still speak.
+KEEPALIVE_SEC = 15
+
+
+# /api/logs/stream is the path the KiroCrew HTTP proxy can reach (it forwards
+# only /apps/<name>/api/*); /logs/stream stays for standalone clients.
+@router.get("/api/logs/stream/{name}")
 @router.get("/logs/stream/{name}")
 async def log_stream(name: str, settings: Annotated[Settings, Depends(get_settings)]):
     path = _safe_log(settings, name)
@@ -78,6 +87,7 @@ async def log_stream(name: str, settings: Annotated[Settings, Depends(get_settin
         for line in lines[-100:]:
             yield f"data: {line}\n\n"
         last_size = path.stat().st_size
+        idle = 0
         while True:
             await asyncio.sleep(1)
             try:
@@ -87,11 +97,17 @@ async def log_stream(name: str, settings: Annotated[Settings, Depends(get_settin
             if size < last_size:
                 last_size = 0
             if size > last_size:
+                idle = 0
                 with path.open(errors="replace") as f:
                     f.seek(last_size)
                     for line in f.read().splitlines():
                         yield f"data: {line}\n\n"
                 last_size = size
+            else:
+                idle += 1
+                if idle >= KEEPALIVE_SEC:
+                    idle = 0
+                    yield ": keepalive\n\n"
 
     return StreamingResponse(generate(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache"})
@@ -117,6 +133,9 @@ _reaper: asyncio.Task | None = None
 
 def _spawn(session_id: str) -> PtySession:
     shell = os.environ.get("SHELL", "/bin/zsh")
+    # A terminal is an arbitrary shell: it never sees the gateway credential.
+    # Built before fork: the child only execs.
+    env = proxy_auth.child_env()
     pid, fd = pty.fork()
     if pid == 0:  # child
         # set the window before exec so the first prompt is not wrapped at 0 cols
@@ -124,7 +143,7 @@ def _spawn(session_id: str) -> PtySession:
             fcntl.ioctl(0, termios.TIOCSWINSZ,
                         struct.pack("HHHH", INITIAL_ROWS, INITIAL_COLS, 0, 0))
         os.chdir(Path.home())
-        os.execvp(shell, [shell, "-l"])
+        os.execvpe(shell, [shell, "-l"], env)
         raise SystemExit(0)
     sess = PtySession(fd=fd, pid=pid)
     _sessions[session_id] = sess

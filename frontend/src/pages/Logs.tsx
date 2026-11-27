@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { usePageTitle } from "@/lib/title"
+import { backendPath } from "@/lib/backend"
 
 export default function LogsPage() {
   const { data } = useQuery({ queryKey: ["logs"], queryFn: api.logs })
@@ -29,7 +30,7 @@ export default function LogsPage() {
     esRef.current?.close()
     setLines([])
     if (!selected) return
-    const es = new EventSource(`/logs/stream/${selected}`)
+    const es = new EventSource(backendPath(`/api/logs/stream/${encodeURIComponent(selected)}`))
     es.onmessage = (e) => setLines((prev) => [...prev.slice(-2000), e.data])
     esRef.current = es
     return () => es.close()
