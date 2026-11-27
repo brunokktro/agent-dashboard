@@ -136,18 +136,19 @@ def _observed_tree(tmp_path: Path) -> tuple[Path, Path]:
     (agents / "backlog").mkdir()
     (agents / "pipe-jobs").mkdir()
     (agents / "alpha-agent.md").write_text(
-        "---\nname: alpha-agent\ndescription: First test agent\n---\n# Alpha\n")
-    (agents / "alpha-agent.json").write_text(json.dumps({"name": "alpha-agent"}))
+        "---\nname: alpha-agent\ndescription: First test agent\n---\n# Alpha\n", encoding="utf-8")
+    (agents / "alpha-agent.json").write_text(json.dumps({"name": "alpha-agent"}), encoding="utf-8")
     (agents / "scripts" / "schedule.json").write_text(json.dumps({"version": 1, "jobs": [
         {"id": "alpha-agent-morning", "script": "alpha.sh", "cron": "0 8 * * 1-5",
-         "timeout_sec": 600, "enabled": True}]}))
+         "timeout_sec": 600, "enabled": True}]}), encoding="utf-8")
     runner = agents / "scripts" / "run-agent.sh"
-    runner.write_text("#!/bin/sh\nexit 0\n")
+    runner.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     runner.chmod(0o755)
-    (agents / "backlog" / "legacy-item.md").write_text("---\nagent: x\n---\n# Legacy\n")
+    (agents / "backlog" / "legacy-item.md").write_text("---\nagent: x\n---\n# Legacy\n",
+                                                       encoding="utf-8")
     (agents / "pipe-jobs" / "oldjob123456.json").write_text(json.dumps(
         {"status": "running", "prompt": "p", "steps": [
-            {"agent": "alpha-agent", "status": "running", "output": ""}]}))
+            {"agent": "alpha-agent", "status": "running", "output": ""}]}), encoding="utf-8")
     for st in ("pending", "running", "done", "failed"):
         (legacy / "queue" / st).mkdir(parents=True)
     (legacy / "logs").mkdir()
@@ -174,13 +175,13 @@ def _seed_state(state: Path) -> None:
     (state / "queue" / "failed").mkdir(parents=True)
     (state / "queue" / "failed" / "item-failed.json").write_text(json.dumps(
         {"id": "item-failed", "agent": "alpha-agent", "input": "x",
-         "created": NOW.isoformat(), "status": "failed", "result": "boom"}))
+         "created": NOW.isoformat(), "status": "failed", "result": "boom"}), encoding="utf-8")
     (state / "queue" / "pending").mkdir(parents=True)
     (state / "queue" / "pending" / "a2a-1.json").write_text(json.dumps(
         {"id": "a2a-1", "agent": "w", "status": "pending",
-         "params": {"source": "a2a-handoff", "handoff_id": "a2a-1"}}))
+         "params": {"source": "a2a-handoff", "handoff_id": "a2a-1"}}), encoding="utf-8")
     (state / "backlog").mkdir()
-    (state / "backlog" / "item.md").write_text("---\nagent: x\n---\n# Item\n")
+    (state / "backlog" / "item.md").write_text("---\nagent: x\n---\n# Item\n", encoding="utf-8")
 
 
 @pytest.fixture()
@@ -198,7 +199,7 @@ def app_host(tmp_path, monkeypatch):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     fake = bindir / "kiro-cli"
-    fake.write_text("#!/bin/sh\ncat >/dev/null\necho step-ok\n")
+    fake.write_text("#!/bin/sh\ncat >/dev/null\necho step-ok\n", encoding="utf-8")
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
     settings = build_settings()
@@ -299,7 +300,8 @@ def test_schedule_copy_is_initialized_atomically_before_the_write(tmp_path, monk
     store.save_schedule(sched)
     assert order == ["copy", "save"]
     assert s.schedule_path == state / "schedule.json"
-    assert json.loads(s.schedule_source_path.read_text())["jobs"][0]["enabled"] is True
+    source = json.loads(s.schedule_source_path.read_text(encoding="utf-8"))
+    assert source["jobs"][0]["enabled"] is True
     assert not list(state.glob(".schedule.json.*")), "temp file left behind"
     store.schedule_for_edit()
     assert order == ["copy", "save"], "an existing copy must never be re-seeded"
@@ -333,10 +335,10 @@ def test_host_config_picks_location_never_a_path(tmp_path, monkeypatch):
     monkeypatch.setenv("DASHBOARD_AGENTS_DIR", str(tmp_path / "agents"))
     monkeypatch.delenv("DASHBOARD_STATE_DIR", raising=False)
 
-    (data / "config.json").write_text(json.dumps({"state_dir": "/etc"}))
+    (data / "config.json").write_text(json.dumps({"state_dir": "/etc"}), encoding="utf-8")
     assert build_settings().state_dir == data, "a path from the app UI must be ignored"
 
-    (data / "config.json").write_text(json.dumps({"state_location": "ecosystem"}))
+    (data / "config.json").write_text(json.dumps({"state_location": "ecosystem"}), encoding="utf-8")
     s = build_settings()
     assert s.state_dir is None and s.db_path == tmp_path / "agents-state" / "runs.db"
 
@@ -378,6 +380,7 @@ def test_concurrent_schedule_saves_never_corrupt_or_leak_temp_files(tmp_path, mo
     """Many threads of ONE process save at once: every result is one complete write."""
     import threading
 
+    from dashboard import datastore
     from dashboard.datastore import Datastore
 
     _, agents = _observed_tree(tmp_path)
@@ -385,16 +388,18 @@ def test_concurrent_schedule_saves_never_corrupt_or_leak_temp_files(tmp_path, mo
     s = Settings(agents_dir=agents, state_dir=state)
     store = Datastore(s)
     names: list[str] = []
+    unlocked: list[str] = []
     real = Path.replace
 
     def spy(self, target):
         names.append(self.name)
+        if not datastore._SCHEDULE_LOCK._is_owned():   # Windows: replace races fail
+            unlocked.append(self.name)
         return real(self, target)
 
     monkeypatch.setattr(Path, "replace", spy)
     big = "x" * 20_000           # large enough that interleaved writes would show
     errors: list[BaseException] = []
-    barrier = threading.Barrier(16)
 
     def save(i: int) -> None:
         try:
@@ -404,13 +409,32 @@ def test_concurrent_schedule_saves_never_corrupt_or_leak_temp_files(tmp_path, mo
         except BaseException as e:   # noqa: BLE001 - surfaced below
             errors.append(e)
 
+    done = threading.Event()
+    reads: list[dict] = []
+
+    def read() -> None:   # readers hold the file open, which also blocks a Windows replace
+        try:
+            barrier.wait()
+            while not done.is_set():
+                if s.schedule_state_path.exists():
+                    reads.append(store.load_schedule())
+        except BaseException as e:   # noqa: BLE001 - surfaced below
+            errors.append(e)
+
+    barrier = threading.Barrier(18)
     threads = [threading.Thread(target=save, args=(i,)) for i in range(16)]
-    for t in threads:
+    readers = [threading.Thread(target=read) for _ in range(2)]
+    for t in threads + readers:
         t.start()
     for t in threads:
         t.join()
+    done.set()
+    for t in readers:
+        t.join()
     assert errors == []
-    final = json.loads((state / "schedule.json").read_text())
+    assert unlocked == [], "every replace must hold the schedule lock"
+    assert all(r["pad"] == big for r in reads)            # every read is one complete write
+    final = json.loads((state / "schedule.json").read_text(encoding="utf-8"))
     assert final["pad"] == big and final["writer"] in range(16)
     assert len(names) == 160 and len(set(names)) == 160, "temp names must be unique per write"
     assert not list(state.glob(".schedule.json.*")), "temp file left behind"

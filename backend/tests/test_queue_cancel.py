@@ -53,7 +53,7 @@ def _env(tmp_path: Path, with_lifecycle: bool) -> Settings:
     (state / "locks").mkdir(parents=True)
     for st in ("pending", "running", "done", "failed"):
         (state / "queue" / st).mkdir(parents=True)
-    (agents / "shared-memory" / "handoffs.jsonl").write_text("")
+    (agents / "shared-memory" / "handoffs.jsonl").write_text("", encoding="utf-8")
     if with_lifecycle:
         if not (CANONICAL_SRC / LIFECYCLE_SCRIPT).is_file():
             pytest.skip(f"canonical {LIFECYCLE_SCRIPT} not installed in {CANONICAL_SRC}")
@@ -73,7 +73,7 @@ def _seed(s: Settings, ident: str, a2a: bool = True, state: str = "pending") -> 
     if a2a:
         item["params"] = {"source": "a2a-handoff", "handoff_id": ident, "from": "orchestrator"}
     path = s.queue_dir / state / f"{ident}.json"
-    path.write_text(json.dumps(item, indent=2))
+    path.write_text(json.dumps(item, indent=2), encoding="utf-8")
     return path
 
 
@@ -82,7 +82,8 @@ def _audit(s: Settings) -> Path:
 
 
 def _events(s: Settings, ident: str) -> list[dict]:
-    return [r for r in map(json.loads, _audit(s).read_text().splitlines()) if r["id"] == ident]
+    rows = map(json.loads, _audit(s).read_text(encoding="utf-8").splitlines())
+    return [r for r in rows if r["id"] == ident]
 
 
 def _one_terminal_event(s: Settings, ident: str) -> bool:
@@ -101,7 +102,7 @@ def test_a2a_cancel_writes_exactly_one_terminal_event(tmp_path):
     _seed(s, f"{FIX}1")
     r = _client(s).post(f"/api/queue/cancel/{FIX}1")
     assert r.status_code == 200 and r.json() == {"ok": True, "state": "canceled"}
-    rec = json.loads((s.queue_dir / "done" / f"{FIX}1.json").read_text())
+    rec = json.loads((s.queue_dir / "done" / f"{FIX}1.json").read_text(encoding="utf-8"))
     assert rec["status"] == "canceled"
     assert datetime.fromisoformat(rec["completedAt"]).utcoffset().total_seconds() == 0
     assert not (s.queue_dir / "pending" / f"{FIX}1.json").exists()
@@ -113,8 +114,9 @@ def test_non_a2a_cancel_invents_no_handoff(tmp_path):
     s = _env(tmp_path, True)
     _seed(s, f"{FIX}2", a2a=False)
     assert _client(s).post(f"/api/queue/cancel/{FIX}2").json()["ok"] is True
-    assert json.loads((s.queue_dir / "done" / f"{FIX}2.json").read_text())["status"] == "canceled"
-    assert _audit(s).read_text() == ""
+    done = s.queue_dir / "done" / f"{FIX}2.json"
+    assert json.loads(done.read_text(encoding="utf-8"))["status"] == "canceled"
+    assert _audit(s).read_text(encoding="utf-8") == ""
 
 
 def test_repeated_cancel_is_idempotent_and_does_not_duplicate(tmp_path):
@@ -131,7 +133,9 @@ def test_repeated_cancel_is_idempotent_and_does_not_duplicate(tmp_path):
 def test_legacy_cancelled_record_reads_as_already_canceled(tmp_path):
     s = _env(tmp_path, True)
     path = _seed(s, f"{FIX}4", state="done")
-    path.write_text(json.dumps({**json.loads(path.read_text()), "status": "cancelled"}))
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")),
+                                "status": "cancelled"}),
+                    encoding="utf-8")
     r = _client(s).post(f"/api/queue/cancel/{FIX}4")
     assert r.status_code == 200 and r.json()["already"] is True
     assert _events(s, f"{FIX}4") == []  # reading a legacy record never writes
@@ -176,14 +180,15 @@ def test_without_lifecycle_a2a_cancel_is_refused(tmp_path):
     _seed(s, f"{FIX}8")
     r = _client(s).post(f"/api/queue/cancel/{FIX}8")
     assert r.status_code == 503
-    assert (s.queue_dir / "pending" / f"{FIX}8.json").exists() and _audit(s).read_text() == ""
+    assert (s.queue_dir / "pending" / f"{FIX}8.json").exists()
+    assert _audit(s).read_text(encoding="utf-8") == ""
 
 
 def test_without_lifecycle_plain_cancel_still_works(tmp_path):
     s = _env(tmp_path, False)
     _seed(s, f"{FIX}9", a2a=False)
     assert _client(s).post(f"/api/queue/cancel/{FIX}9").json() == {"ok": True, "state": "canceled"}
-    rec = json.loads((s.queue_dir / "done" / f"{FIX}9.json").read_text())
+    rec = json.loads((s.queue_dir / "done" / f"{FIX}9.json").read_text(encoding="utf-8"))
     assert rec["status"] == "canceled"
     assert datetime.fromisoformat(rec["completedAt"]).utcoffset().total_seconds() == 0
 

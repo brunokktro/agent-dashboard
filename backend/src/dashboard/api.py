@@ -372,7 +372,7 @@ def api_agent(name: str, store: Store, settings: Annotated[Settings, Depends(get
     with store.db() as conn:
         stats = store.agent_run_stats(conn, name)
         runs = store.runs_for_agent(conn, name)
-    md_lines = (len(md_path.read_text(errors="replace").splitlines())
+    md_lines = (len(md_path.read_text(encoding="utf-8", errors="replace").splitlines())
                 if md_path.exists() else 0)
     return {
         "info": {
@@ -629,7 +629,7 @@ def diagnose_run(run_id: int, store: Store, settings: Annotated[Settings, Depend
         log_name = run["log_path"].split("/")[-1]
         path = settings.log_dir / log_name
         if path.is_file():
-            lines = path.read_text(errors="replace").splitlines()
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
             # isolate THIS run's window using the [YYYY-MM-DD HH:MM:SS] stamps
             try:
                 start = _dt.strptime(run["started_at"], "%Y-%m-%d %H:%M:%S")
@@ -702,7 +702,7 @@ def api_backlog(settings: Annotated[Settings, Depends(get_settings)]):
         if not d.exists():
             continue
         for f in sorted(d.glob("*.md")):
-            text = f.read_text(errors="replace")  # read-only: never touches the mtime
+            text = f.read_text(encoding="utf-8", errors="replace")  # read-only: keeps the mtime
             fm = _re.match(r"^---\s*\n(.*?)\n---", text, _re.DOTALL)
             meta = {}
             if fm:
@@ -945,7 +945,7 @@ def _set_frontmatter_field(path, field: str, value: str) -> None:
     silently reformatted a file the user owns.
     """
     import re as _re
-    text = path.read_text(errors="replace")
+    text = path.read_text(encoding="utf-8", errors="replace")
     fm = _re.match(r"^---[ \t]*\n(.*?)\n---[ \t]*\n", text, _re.DOTALL)
     if fm:
         body = fm.group(1)
@@ -957,24 +957,24 @@ def _set_frontmatter_field(path, field: str, value: str) -> None:
         text = text.replace(fm.group(0), f"---\n{new_body}\n---\n", 1)
     else:
         text = f"---\n{field}: {value}\n---\n\n" + text
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
 
 
 def _clear_frontmatter_field(path, field: str) -> None:
     """Remove one frontmatter field, leaving everything else byte-identical."""
     import re as _re
-    text = path.read_text(errors="replace")
+    text = path.read_text(encoding="utf-8", errors="replace")
     fm = _re.match(r"^---[ \t]*\n(.*?)\n---[ \t]*\n", text, _re.DOTALL)
     if not fm:
         return
     body = _re.sub(rf"^{field}:\s*.*$\n?", "", fm.group(1), flags=_re.MULTILINE)
-    path.write_text(text.replace(fm.group(0), f"---\n{body.rstrip()}\n---\n", 1))
+    path.write_text(text.replace(fm.group(0), f"---\n{body.rstrip()}\n---\n", 1), encoding="utf-8")
 
 
 def _set_note_feedback(path, label: str, message: str) -> None:
     """Replace or append the '## Human feedback' section of a review note."""
     import re as _re
-    text = path.read_text(errors="replace")
+    text = path.read_text(encoding="utf-8", errors="replace")
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
     block = f"## Human feedback\n\n> {label} {stamp}:\n\n{message}\n"
     if _re.search(r"^## Human feedback\b", text, _re.MULTILINE):
@@ -982,7 +982,7 @@ def _set_note_feedback(path, label: str, message: str) -> None:
                        text, count=1, flags=_re.DOTALL | _re.MULTILINE)
     else:
         text = text.rstrip() + "\n\n" + block
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
 
 
 @router.post("/api/backlog/autonomy")
@@ -1139,7 +1139,7 @@ def backlog_create(payload: dict = Body(...),  # noqa: B008 - explicit reject be
         fm.insert(1, f"agent: {data.agent.strip()}")
     body = data.body.strip()
     path.write_text("---\n" + "\n".join(fm) + f"\n---\n\n# {title}\n"
-                    + (f"\n{body}\n" if body else ""))
+                    + (f"\n{body}\n" if body else ""), encoding="utf-8")
     return {"ok": True, "file": path.name, "autonomy": "review"}
 
 
@@ -1153,7 +1153,7 @@ def backlog_item(bucket: str, file: str,
     path = _backlog_dir(settings) / dirs[bucket] / file
     if not path.is_file():
         raise HTTPException(404, "item not found")
-    text = path.read_text(errors="replace")
+    text = path.read_text(encoding="utf-8", errors="replace")
     # strip frontmatter for the body (meta is already in the list payload)
     import re as _re
     body = _re.sub(r"^---\s*\n.*?\n---\s*\n", "", text, count=1, flags=_re.DOTALL)

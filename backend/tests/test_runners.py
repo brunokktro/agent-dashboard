@@ -48,7 +48,7 @@ def _run(script: str, args: list[str], env: dict, **kw) -> subprocess.CompletedP
 
 def _argv(eco) -> list[str]:
     import json
-    return json.loads(eco["capture"].read_text())["argv"]
+    return json.loads(eco["capture"].read_text(encoding="utf-8"))["argv"]
 
 
 def _load(name: str):
@@ -140,8 +140,8 @@ def test_job_command_is_selected_explicitly_by_platform(tmp_path, windows):
     Windows is refused naming what would run; on POSIX it runs directly or via bash."""
     mod = _load("run-scheduled.py")
     py, sh = tmp_path / "job.py", tmp_path / "job.sh"
-    py.write_text("")
-    sh.write_text("")
+    py.write_text("", encoding="utf-8")
+    sh.write_text("", encoding="utf-8")
     assert mod.job_command(py, windows=windows) == [sys.executable, str(py)]
     if windows:
         with pytest.raises(mod.NotRunnable, match=r"job\.py or job\.ps1"):

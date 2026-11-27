@@ -69,7 +69,7 @@ def test_pipe_chain_runs_over_plain_stdio(ecosystem, tmp_path, monkeypatch) -> N
     bindir = tmp_path / "bin"
     bindir.mkdir()
     fake = bindir / "kiro-cli"
-    fake.write_text('#!/bin/sh\nread line\necho "agent=$3 got: $line"\n')
+    fake.write_text('#!/bin/sh\nread line\necho "agent=$3 got: $line"\n', encoding="utf-8")
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(pipe, "_HAS_PTY", False)

@@ -166,7 +166,7 @@ def test_direct_read_allowed_and_rebinding_refused(direct):
 def test_direct_write_allowed_same_origin(direct, ack_file):
     r = direct.post(ACK, content=_ack_body("a1"), headers=JSON)
     assert r.status_code == 200
-    assert json.loads(ack_file.read_text()) == ["a1"]
+    assert json.loads(ack_file.read_text(encoding="utf-8")) == ["a1"]
 
 
 @pytest.mark.parametrize("headers", [
@@ -291,7 +291,7 @@ def test_owner_principal_write_accepted(proxied, ack_file):
     r = proxied.post(ACK, content=body, headers={**JSON, **_signed("POST", ACK, body,
                                                                     kind="owner-session")})
     assert r.status_code == 200
-    assert sorted(json.loads(ack_file.read_text())) == sorted(["owner-1", "çã-ü"])
+    assert sorted(json.loads(ack_file.read_text(encoding="utf-8"))) == sorted(["owner-1", "çã-ü"])
 
 
 @pytest.mark.parametrize("kind", ["app-token", "none", "agent-tool"])
@@ -468,7 +468,7 @@ def test_installed_gateway_signer_is_accepted(proxied, ack_file):
     body = _ack_body("from-gateway")
     owner = _gateway_headers("POST", ACK, body, kind="owner-session", owner="owner-test")
     assert proxied.post(ACK, content=body, headers={**JSON, **owner}).status_code == 200
-    assert json.loads(ack_file.read_text()) == ["from-gateway"]
+    assert json.loads(ack_file.read_text(encoding="utf-8")) == ["from-gateway"]
     ack_file.unlink()
     # control from the same producer: a non-owner claim cannot write
     app_token = _gateway_headers("POST", ACK, body, kind="app-token")
@@ -485,14 +485,14 @@ def dist(tmp_path, monkeypatch):
     import dashboard.main as main_mod
 
     outside = tmp_path / "secret.txt"
-    outside.write_text(MARKER)
+    outside.write_text(MARKER, encoding="utf-8")
     (tmp_path / "secretdir").mkdir()
-    (tmp_path / "secretdir" / "s.txt").write_text(MARKER)
+    (tmp_path / "secretdir" / "s.txt").write_text(MARKER, encoding="utf-8")
     root = tmp_path / "web" / "dist"
     (root / "assets").mkdir(parents=True)
-    (root / "index.html").write_text("<html>INDEX</html>")
-    (root / "favicon.svg").write_text("<svg>FAV</svg>")
-    (root / "assets" / "app-1.js").write_text("ASSET")
+    (root / "index.html").write_text("<html>INDEX</html>", encoding="utf-8")
+    (root / "favicon.svg").write_text("<svg>FAV</svg>", encoding="utf-8")
+    (root / "assets" / "app-1.js").write_text("ASSET", encoding="utf-8")
     (root / "link.txt").symlink_to(outside)
     (root / "linkdir").symlink_to(tmp_path / "secretdir")
     (root / "assets" / "link.js").symlink_to(outside)

@@ -35,8 +35,8 @@ SHELL = """<!doctype html><html><head>
 @pytest.fixture()
 def vite_dist(dist):  # noqa: F811 - pytest fixture injection
     """The gate suite's dist (traversal bait included) with a base './' shell."""
-    (dist / "index.html").write_text(SHELL)
-    (dist / "assets" / "index-1.js").write_text("BOOT")
+    (dist / "index.html").write_text(SHELL, encoding="utf-8")
+    (dist / "assets" / "index-1.js").write_text("BOOT", encoding="utf-8")
     (dist / "help").mkdir()
     (dist / "help" / "overview.png").write_bytes(b"\x89PNG")
     return dist
@@ -150,7 +150,7 @@ def finite_log(ecosystem, monkeypatch):
     from dashboard import streams
 
     log = ecosystem.log_dir / "alpha.log"
-    log.write_text("hello\n")
+    log.write_text("hello\n", encoding="utf-8")
     ticks = {"n": 0}
 
     async def tick(_seconds):

@@ -331,3 +331,110 @@ def test_malformed_upstream_stream_is_controlled(live_dashboard, mode):
     probe = _get(port, "/healthz")
     assert probe.recv(100).startswith(b"HTTP/1.1 200")
     probe.close()
+
+
+# ── the response owns the upstream, started or not ───────────────────────────
+class _BlockingUp:
+    """An upstream whose reader blocks in ``read1`` until ``shutdown`` wakes it,
+    like a socket recv. ``wakes=False`` models a reader shutdown cannot wake."""
+
+    def __init__(self, wakes: bool = True) -> None:
+        self.woken = threading.Event()
+        self.wakes = wakes
+        self.shut = threading.Event()
+        self.closed = threading.Event()
+        up = self
+
+        class _Resp:
+            fp = object()
+
+            def isclosed(self) -> bool:
+                return False
+
+            def read1(self, _n: int) -> bytes:
+                up.woken.wait(30)
+                return b""
+
+        self.resp = _Resp()
+        self.sock = None
+
+    def shutdown(self) -> None:
+        self.shut.set()
+        if self.wakes:
+            self.woken.set()
+
+    def close(self) -> None:
+        self.closed.set()
+
+
+def _call(response, send) -> None:
+    import asyncio
+
+    async def receive():
+        await asyncio.sleep(3600)
+        return {"type": "http.disconnect"}
+
+    from starlette.requests import ClientDisconnect
+
+    scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
+    with pytest.raises(ClientDisconnect):
+        asyncio.run(response(scope, receive, send))
+
+
+def test_disconnect_before_the_body_starts_still_releases_the_upstream():
+    """Regression (Windows CI, 3.4.0): Starlette sends the status line before it
+    first iterates the body. A browser gone at that instant left a generator that
+    never started, so its ``finally`` never ran and the upstream stayed open."""
+    up = _BlockingUp()
+    stream = pizza._EventStream(up)
+    started = []
+
+    async def body():
+        started.append(True)
+        yield b": hb\n\n"
+
+    async def send(message):
+        raise OSError("browser gone")      # the status line itself fails
+
+    _call(pizza._EventStreamResponse(stream, body()), send)
+    assert started == []                    # control: the body never ran
+    assert up.shut.is_set()
+    assert up.closed.wait(5)                 # closed by the closer thread
+
+
+def test_release_joins_the_reader_then_closes_and_never_blocks():
+    import asyncio
+
+    up = _BlockingUp()
+    stream = pizza._EventStream(up)
+
+    async def go():
+        stream.start_reader(asyncio.get_running_loop(), asyncio.Queue())
+        t0 = time.monotonic()
+        closer = stream.release()
+        assert time.monotonic() - t0 < 0.5          # the event loop is never held
+        assert stream.release() is None              # idempotent
+        return closer
+
+    closer = asyncio.run(go())
+    closer.join(5)
+    assert not stream.reader.is_alive()               # the reader was joined
+    assert up.closed.is_set()
+
+
+def test_a_reader_shutdown_cannot_wake_is_bounded_and_not_closed_under_it(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(pizza, "READER_JOIN_TIMEOUT", 0.3)
+    up = _BlockingUp(wakes=False)
+    stream = pizza._EventStream(up)
+
+    async def go():
+        stream.start_reader(asyncio.get_running_loop(), asyncio.Queue())
+        return stream.release()
+
+    closer = asyncio.run(go())
+    closer.join(5)
+    assert not closer.is_alive()                      # the join is bounded
+    assert up.shut.is_set() and not up.closed.is_set()  # never closed under a live reader
+    up.woken.set()

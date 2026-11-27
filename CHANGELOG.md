@@ -71,6 +71,16 @@ User-facing changes per release. The commits behind each one are recorded in
 
 ### Fixed
 
+- **Native Windows: event streams, schedule saves and PT-BR notes.** A Pizza event stream whose
+  browser left between the status line and the first body chunk kept its upstream open until the
+  60 s idle cut (1 of 45 streams on the Windows runner): the response now owns the upstream and
+  releases it however it ends, shutting the socket down on the event loop and joining the reader
+  on a bounded closer thread (`READER_JOIN_TIMEOUT`). Concurrent schedule saves failed with
+  `PermissionError` on Windows (12 of 160) because `os.replace` races a replace or a read of the
+  same file; every schedule read, materialization and replace in the process now holds one lock.
+  Backlog and review-note markdown, and the schedule, are read and written as UTF-8 explicitly, so
+  an accented heading (`Decisão pendente`) is not decoded as cp1252 on Windows.
+
 - **A read-only agents dir no longer breaks the dashboard** (fixes #6). Every write now derives from one
   writable state root: `runs.db` and its side files, logs, acks, locks, queue, pipe jobs, backlog and the
   schedule copy. `agents_dir` is only read. Standalone keeps today's `agents-state` sibling unless

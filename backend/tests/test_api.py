@@ -37,7 +37,7 @@ def test_api_exposes_cli_name_when_config_name_differs(client, ecosystem):
     ``name`` differs from the filename, kiro-cli fails with "no agent with
     name X found" unless the API hands the frontend the resolvable name."""
     (ecosystem.agents_dir / "alpha-agent.json").write_text(json.dumps({
-        "name": "alpha-cli-name", "description": "cfg", "tools": []}))
+        "name": "alpha-cli-name", "description": "cfg", "tools": []}), encoding="utf-8")
     detail = client.get("/api/agent/alpha-agent").json()
     assert detail["info"]["cli_name"] == "alpha-cli-name"
     overview = client.get("/api/overview").json()
@@ -79,7 +79,7 @@ def test_queue_retry_moves_failed_to_pending(client, ecosystem):
     assert r.json()["ok"] is True
     pending = ecosystem.queue_dir / "pending" / "item-failed.json"
     assert pending.exists()
-    item = json.loads(pending.read_text())
+    item = json.loads(pending.read_text(encoding="utf-8"))
     assert item["status"] == "pending"
     assert "result" not in item
     assert not (ecosystem.queue_dir / "failed" / "item-failed.json").exists()
@@ -90,7 +90,8 @@ def test_queue_cancel_moves_pending_to_done(client, ecosystem):
     assert r.json()["ok"] is True
     done = ecosystem.queue_dir / "done" / "item-pending.json"
     assert done.exists()
-    assert json.loads(done.read_text())["status"] == "canceled"  # audit vocabulary, not "cancelled"
+    # audit vocabulary, not "cancelled"
+    assert json.loads(done.read_text(encoding="utf-8"))["status"] == "canceled"
 
 
 def test_enqueue_creates_pending_item(client, ecosystem):
@@ -133,7 +134,8 @@ def test_queue_retry_when_filename_differs_from_id(client, ecosystem):
     import json as _json
     f = ecosystem.queue_dir / "failed" / "some-other-filename.json"
     f.write_text(_json.dumps({"id": "mnzx1h6c", "agent": "alpha-agent",
-                              "input": "x", "status": "failed", "created": "2026-08-06T00:00:00"}))
+                              "input": "x", "status": "failed", "created": "2026-08-06T00:00:00"}),
+                 encoding="utf-8")
     r = client.post("/api/queue/retry/mnzx1h6c")
     assert r.status_code == 200
     assert not f.exists()
@@ -170,13 +172,13 @@ def test_trigger_hands_runner_the_cli_name_via_env(client, ecosystem):
     import time
 
     (ecosystem.agents_dir / "alpha-agent.json").write_text(json.dumps({
-        "name": "alpha-cli-name", "description": "cfg", "tools": []}))
+        "name": "alpha-cli-name", "description": "cfg", "tools": []}), encoding="utf-8")
 
     capture = ecosystem.agents_dir / "trigger-capture.txt"
     runner = ecosystem.agents_dir / "scripts" / "run-agent.sh"
     runner.write_text(
         "#!/usr/bin/env bash\n"
-        f'echo "arg1=$1 cli=${{AGENT_CLI_NAME:-}}" > "{capture}"\n')
+        f'echo "arg1=$1 cli=${{AGENT_CLI_NAME:-}}" > "{capture}"\n', encoding="utf-8")
     runner.chmod(runner.stat().st_mode | stat.S_IEXEC)
 
     r = client.post("/api/trigger-agent/alpha-agent")
@@ -186,7 +188,7 @@ def test_trigger_hands_runner_the_cli_name_via_env(client, ecosystem):
     while not capture.exists() and time.time() < deadline:
         time.sleep(0.05)
     assert capture.exists(), "runner script was never invoked"
-    content = capture.read_text().strip()
+    content = capture.read_text(encoding="utf-8").strip()
     # identity arg stays the filename stem; resolvable name rides the env var
     assert content == "arg1=alpha-agent cli=alpha-cli-name", content
     capture.unlink()
@@ -203,7 +205,7 @@ def test_diagnose_uses_configured_extra_hints(ecosystem):
     from .conftest import direct_client
 
     log = ecosystem.log_dir / "alpha-agent-morning.log"
-    log.write_text("[2026-08-06 10:00:00] ERROR: corp-sso session expired\n")
+    log.write_text("[2026-08-06 10:00:00] ERROR: corp-sso session expired\n", encoding="utf-8")
     conn = sqlite3.connect(ecosystem.db_path)
     conn.execute(
         "INSERT INTO runs (job_id, started_at, duration_sec, status, exit_code, log_path) "
@@ -252,7 +254,8 @@ def test_overview_reports_runner_capabilities(client, ecosystem):
     assert caps == {"run_agent": False, "run_job": False, "schedule_edits_reach_runner": True}
 
     from .conftest import platform_runner
-    (ecosystem.agents_dir / "scripts" / platform_runner("run-agent")).write_text("#!/bin/sh\n")
+    (ecosystem.agents_dir / "scripts" / platform_runner("run-agent")).write_text("#!/bin/sh\n",
+                                                                                 encoding="utf-8")
     caps = client.get("/api/overview").json()["capabilities"]
     assert caps["run_agent"] is True and caps["run_job"] is False
 
@@ -261,7 +264,8 @@ def test_supervisor_reports_runner_capabilities(client, ecosystem):
     caps = client.get("/api/supervisor").json()["capabilities"]
     assert caps["run_job"] is False
     from .conftest import platform_runner
-    (ecosystem.agents_dir / "scripts" / platform_runner("run-scheduled")).write_text("#!/bin/sh\n")
+    (ecosystem.agents_dir / "scripts" / platform_runner("run-scheduled")).write_text("#!/bin/sh\n",
+                                                                                     encoding="utf-8")
     assert client.get("/api/supervisor").json()["capabilities"]["run_job"] is True
 
 
@@ -269,7 +273,8 @@ def test_agent_detail_reports_runner_capabilities(client, ecosystem):
     caps = client.get("/api/agent/alpha-agent").json()["capabilities"]
     assert caps["run_agent"] is False
     from .conftest import platform_runner
-    (ecosystem.agents_dir / "scripts" / platform_runner("run-agent")).write_text("#!/bin/sh\n")
+    (ecosystem.agents_dir / "scripts" / platform_runner("run-agent")).write_text("#!/bin/sh\n",
+                                                                                 encoding="utf-8")
     assert client.get("/api/agent/alpha-agent").json()["capabilities"]["run_agent"] is True
 
 
@@ -283,7 +288,8 @@ def test_include_agents_narrows_to_an_allowlist(ecosystem):
     from dashboard.datastore import Datastore
 
     (ecosystem.agents_dir / "VendorPack-thing.json").write_text(_json.dumps({
-        "name": "VendorPack-thing", "description": "installed by another tool", "tools": []}))
+        "name": "VendorPack-thing", "description": "installed by another tool", "tools": []}),
+        encoding="utf-8")
     s = Settings(agents_dir=ecosystem.agents_dir, include_agents=["alpha-*"])
     agents = Datastore(s).load_agents()
     assert set(agents) == {"alpha-agent"}
@@ -349,9 +355,9 @@ def test_version_is_consistent_across_the_repo():
     import dashboard
 
     root = Path(dashboard.__file__).resolve().parents[3]
-    app_json = json.loads((root / "app.json").read_text())["version"]
+    app_json = json.loads((root / "app.json").read_text(encoding="utf-8"))["version"]
     pyproject = re.search(r'^version = "([^"]+)"',
-                          (root / "backend/pyproject.toml").read_text(),
+                          (root / "backend/pyproject.toml").read_text(encoding="utf-8"),
                           re.MULTILINE).group(1)
     assert dashboard.__version__ == app_json == pyproject, (
         f"version drift: __init__={dashboard.__version__} "
@@ -378,9 +384,9 @@ def test_spa_cache_policy(tmp_path, monkeypatch):
 
     dist = tmp_path / "dist"
     (dist / "assets").mkdir(parents=True)
-    (dist / "index.html").write_text("<html><div id='root'></div></html>")
-    (dist / "assets" / "index-abc123.js").write_text("console.log(1)")
-    (dist / "favicon.svg").write_text("<svg/>")
+    (dist / "index.html").write_text("<html><div id='root'></div></html>", encoding="utf-8")
+    (dist / "assets" / "index-abc123.js").write_text("console.log(1)", encoding="utf-8")
+    (dist / "favicon.svg").write_text("<svg/>", encoding="utf-8")
     monkeypatch.setattr(main_mod, "FRONTEND_DIST", dist)
     c = direct_client(main_mod.create_app())
 
@@ -479,7 +485,7 @@ def test_run_scheduled_records_exit75_as_skipped():
     """Producer side of the contract above, read from the real script when present."""
     if not RUN_SCHEDULED.is_file():
         pytest.skip("run-scheduled.sh not installed on this host")
-    src = RUN_SCHEDULED.read_text()
+    src = RUN_SCHEDULED.read_text(encoding="utf-8")
     assert re.search(r'EXIT_CODE -eq 75 \]; then\s+STATUS="skipped"', src)
     assert "'$STATUS'" in src.split("INSERT INTO runs", 1)[1]
 
@@ -499,7 +505,7 @@ def test_fail_alert_acked_subset_still_truncates(client, ecosystem):
 # exercised by the Windows CI job (test_child_reaping.py, win32-only tests).
 def _scripts(ecosystem, *names):
     for n in names:
-        (ecosystem.agents_dir / "scripts" / n).write_text("# fixture\n")
+        (ecosystem.agents_dir / "scripts" / n).write_text("# fixture\n", encoding="utf-8")
     return ecosystem.agents_dir / "scripts"
 
 

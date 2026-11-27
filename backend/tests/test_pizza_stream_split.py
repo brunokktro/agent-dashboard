@@ -40,6 +40,9 @@ class _Up:
         self.resp = _Resp(chunks)
         self.sock = None
 
+    def shutdown(self) -> None:
+        self.resp.close()
+
     def close(self) -> None:
         self.resp.close()
 

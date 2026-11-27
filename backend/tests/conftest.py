@@ -52,10 +52,10 @@ def ecosystem(tmp_path: Path) -> Settings:
 
     # agent specs (frontmatter with name => detected; without => ignored)
     (agents / "alpha-agent.md").write_text(
-        "---\nname: alpha-agent\ndescription: First test agent\n---\n# Alpha\n")
+        "---\nname: alpha-agent\ndescription: First test agent\n---\n# Alpha\n", encoding="utf-8")
     (agents / "beta-agent.md").write_text(
-        "---\nname: beta-agent\ndescription: Second test agent\n---\n# Beta\n")
-    (agents / "README.md").write_text("# not an agent, no frontmatter\n")
+        "---\nname: beta-agent\ndescription: Second test agent\n---\n# Beta\n", encoding="utf-8")
+    (agents / "README.md").write_text("# not an agent, no frontmatter\n", encoding="utf-8")
 
     # schedule
     (agents / "scripts" / "schedule.json").write_text(json.dumps({
@@ -64,7 +64,7 @@ def ecosystem(tmp_path: Path) -> Settings:
              "timeout_sec": 600, "enabled": True},
             {"id": "beta-agent", "script": "beta.sh", "cron": "0 12 * * *",
              "timeout_sec": 300, "enabled": True},
-        ]}))
+        ]}), encoding="utf-8")
 
     # runs.db with the real schema used by the supervisor
     conn = sqlite3.connect(state / "runs.db")
@@ -83,7 +83,7 @@ def ecosystem(tmp_path: Path) -> Settings:
                       ("done", {"completedAt": NOW.isoformat()})):
         item = {"id": f"item-{st}", "agent": "alpha-agent", "input": "do something",
                 "created": (NOW - timedelta(hours=1)).isoformat(), "status": st, **extra}
-        (state / "queue" / st / f"item-{st}.json").write_text(json.dumps(item))
+        (state / "queue" / st / f"item-{st}.json").write_text(json.dumps(item), encoding="utf-8")
 
     return Settings(agents_dir=agents, supervisor_service="")
 

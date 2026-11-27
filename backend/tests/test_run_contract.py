@@ -94,11 +94,11 @@ def runner_env(ecosystem, tmp_path, monkeypatch):
     for f in ("run-agent.sh", "run-scheduled.sh"):   # the Python family on POSIX too
         (scripts / f).unlink(missing_ok=True)
     (scripts / "beta.py").write_text(_DUMP, encoding="utf-8")
-    sched = json.loads((scripts / "schedule.json").read_text())
+    sched = json.loads((scripts / "schedule.json").read_text(encoding="utf-8"))
     for job in sched["jobs"]:
         if job["id"] == "beta-agent":
             job["script"] = "beta.py"
-    (scripts / "schedule.json").write_text(json.dumps(sched))
+    (scripts / "schedule.json").write_text(json.dumps(sched), encoding="utf-8")
     _fake_cli(tmp_path / "fakebin")
     monkeypatch.setenv("PATH", f"{tmp_path / 'fakebin'}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("DASHBOARD_DIR", str(REPO_ROOT))
@@ -139,7 +139,7 @@ def test_run_buttons_record_where_the_dashboard_reads(ecosystem, runner_env, tmp
         assert len(_rows(client, "beta-agent")) == before_job + 1
         assert (settings.state_root / "runs.db").exists()
         # the runner was told where to read and where to record
-        seen = json.loads((tmp_path / "beta-agent.json").read_text())["env"]
+        seen = json.loads((tmp_path / "beta-agent.json").read_text(encoding="utf-8"))["env"]
         assert seen["DASHBOARD_AGENTS_DIR"] == str(settings.agents_dir)
         assert seen["DASHBOARD_STATE_DIR"] == str(settings.state_root)
         assert seen["AGENTS_DIR"] == str(settings.state_root)
@@ -161,8 +161,9 @@ def test_mutation_without_state_env_the_run_lands_where_nobody_reads(ecosystem, 
     monkeypatch.delenv("DASHBOARD_STATE_DIR")
     runners = ecosystem.agents_dir / "scripts"
     for f in ("run-agent.py",):   # the old runner: records into AGENTS_DIR=agents dir
-        text = (runners / f).read_text().replace("state_dir(agents_dir)", "agents_dir")
-        (runners / f).write_text(text)
+        text = (runners / f).read_text(encoding="utf-8")
+        text = text.replace("state_dir(agents_dir)", "agents_dir")
+        (runners / f).write_text(text, encoding="utf-8")
     app = create_app()
     app.dependency_overrides[get_settings] = lambda: ecosystem
     client = TestClient(app, base_url=BASE_URL, headers={"origin": BASE_URL})
@@ -215,7 +216,7 @@ def test_run_buttons_never_hand_the_secret_to_an_agent(ecosystem, runner_env, tm
         r = client.post(path, headers=_signed("POST", path, kind="owner-session"))
         assert r.status_code == 200, r.text
         _wait_reaped(before)
-        _assert_clean(json.loads((tmp_path / cap).read_text())["env"])
+        _assert_clean(json.loads((tmp_path / cap).read_text(encoding="utf-8"))["env"])
 
 
 def test_mutation_raw_environ_would_hand_the_secret_over(ecosystem, runner_env, tmp_path,
@@ -231,10 +232,89 @@ def test_mutation_raw_environ_would_hand_the_secret_over(ecosystem, runner_env, 
     path = "/api/trigger-agent/alpha-agent"
     assert client.post(path, headers=_signed("POST", path, kind="owner-session")).status_code == 200
     _wait_reaped(before)
-    leaked = json.loads((tmp_path / "leak.json").read_text())["env"]
+    leaked = json.loads((tmp_path / "leak.json").read_text(encoding="utf-8"))["env"]
     assert leaked["KIROCREW_PROXY_SECRET"] == SECRET
 
 
+class _CapturedExec:
+    """Stands in for ``asyncio.create_subprocess_exec``: records argv and env, then
+    behaves like a kiro-cli that reads its prompt and exits 0 with no output."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[tuple, dict]] = []
+
+    async def __call__(self, *argv, **kwargs):
+        import asyncio
+
+        self.calls.append((argv, kwargs.get("env")))
+        stdout = asyncio.StreamReader()
+        stdout.feed_eof()
+
+        class _Stdin:
+            def write(self, _data):
+                pass
+
+            async def drain(self):
+                pass
+
+            def close(self):
+                pass
+
+        class _Proc:
+            returncode = 0
+            stdin, pid = _Stdin(), 0
+
+            async def wait(self):
+                return 0
+
+            def kill(self):
+                pass
+
+        proc = _Proc()
+        proc.stdout = stdout
+        return proc
+
+
+def _run_no_pty_chain(ecosystem, monkeypatch, job_id: str) -> _CapturedExec:
+    """Drive the pipe's no-pty branch, the one native Windows runs, on any OS."""
+    import asyncio
+
+    from dashboard import pipe
+
+    fake = _CapturedExec()
+    monkeypatch.setattr(pipe, "_HAS_PTY", False)
+    monkeypatch.setattr(pipe.asyncio, "create_subprocess_exec", fake)
+    monkeypatch.setitem(pipe._jobs, job_id, {
+        "status": "running", "prompt": "hi",
+        "steps": [{"agent": "alpha-agent", "status": "pending", "output": "",
+                   "cli_name": "alpha-agent"}]})
+    asyncio.run(asyncio.wait_for(pipe._run_chain(ecosystem, job_id), timeout=10))
+    assert pipe._jobs[job_id]["status"] == "done", pipe._jobs[job_id]
+    return fake
+
+
+def test_no_pty_pipe_step_never_hands_the_secret_to_kiro_cli(ecosystem, monkeypatch, managed):
+    """The Windows-equivalent of the pipe integration test below: the env handed to
+    ``create_subprocess_exec`` for kiro-cli is the scrubbed one."""
+    fake = _run_no_pty_chain(ecosystem, monkeypatch, "no-pty-scrub")
+    (argv, env), = fake.calls
+    assert argv[:3] == ("kiro-cli", "chat", "--agent")
+    assert env is not None and "PATH" in env               # control: a real env was passed
+    _assert_clean(env)
+
+
+def test_mutation_no_pty_pipe_with_raw_environ_would_leak(ecosystem, monkeypatch, managed):
+    """Negative control: without child_env the same captured env carries the secret."""
+    monkeypatch.setattr(proxy_auth, "child_env",
+                        lambda base=None, **extra: {**(base or os.environ), **extra})
+    (_, env), = _run_no_pty_chain(ecosystem, monkeypatch, "no-pty-leak").calls
+    assert env["KIROCREW_PROXY_SECRET"] == SECRET
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason=(
+    "integration pipe run needs a fixture kiro-cli that asyncio can spawn; on Win32 "
+    "create_subprocess_exec resolves only kiro-cli.exe, not a .cmd shim. The Windows "
+    "branch's env scrub is covered by test_no_pty_pipe_step_never_hands_the_secret_to_kiro_cli"))
 def test_pipe_chain_never_hands_the_secret_to_an_agent(ecosystem, runner_env, tmp_path,
                                                        monkeypatch, managed):
     monkeypatch.setenv("ENV_CAPTURE", str(tmp_path / "pipe.json"))
@@ -253,7 +333,7 @@ def test_pipe_chain_never_hands_the_secret_to_an_agent(ecosystem, runner_env, tm
             if client.get(status, headers=_signed("GET", status)).json()["status"] != "running":
                 break
             time.sleep(0.1)
-    _assert_clean(json.loads((tmp_path / "pipe.json").read_text())["env"])
+    _assert_clean(json.loads((tmp_path / "pipe.json").read_text(encoding="utf-8"))["env"])
 
 
 @POSIX_ONLY
@@ -273,7 +353,7 @@ def test_terminal_shell_never_holds_the_secret(tmp_path, monkeypatch, managed):
         deadline = time.time() + 10
         while not cap.exists() and time.time() < deadline:
             time.sleep(0.05)
-        _assert_clean(json.loads(cap.read_text()))
+        _assert_clean(json.loads(cap.read_text(encoding="utf-8")))
     finally:
         streams._kill("secret-probe")
     assert sess.pid > 0
@@ -295,9 +375,10 @@ time.sleep(120)
 def _pids(tmp_path: Path) -> list[int]:
     deadline = time.time() + 15
     files = (tmp_path / "gc.pid", tmp_path / "c.pid")
-    while time.time() < deadline and not all(f.exists() and f.read_text() for f in files):
+    while time.time() < deadline and not all(f.exists() and f.read_text(encoding="utf-8")
+                                             for f in files):
         time.sleep(0.05)
-    return [int(f.read_text()) for f in files]
+    return [int(f.read_text(encoding="utf-8")) for f in files]
 
 
 def _gone(pids: list[int]) -> bool:

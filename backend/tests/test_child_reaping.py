@@ -95,10 +95,10 @@ def test_trigger_agent_endpoint_leaves_no_zombie(client, ecosystem):
     """End-to-end through the real endpoint with a real runner script: after a
     Run click and the runner exiting, the server must hold no zombie for it."""
     (ecosystem.agents_dir / "alpha-agent.json").write_text(json.dumps({
-        "name": "alpha-cli-name", "description": "cfg", "tools": []}))
+        "name": "alpha-cli-name", "description": "cfg", "tools": []}), encoding="utf-8")
     done = ecosystem.agents_dir / "reap-probe.txt"
     runner = ecosystem.agents_dir / "scripts" / "run-agent.sh"
-    runner.write_text(f'#!/usr/bin/env bash\necho ok > "{done}"\n')
+    runner.write_text(f'#!/usr/bin/env bash\necho ok > "{done}"\n', encoding="utf-8")
     runner.chmod(runner.stat().st_mode | stat.S_IEXEC)
 
     before = set(_children)
@@ -174,7 +174,7 @@ def _run_fixture_agent(client, ecosystem, tmp_path, monkeypatch, exit_code=3):
     through the scaffolded run-agent.py and the repo's bin/record-run.py, and wait
     until the server has reaped the runner. Returns (runner Popen, capture)."""
     (ecosystem.agents_dir / "alpha-agent.json").write_text(json.dumps({
-        "name": "alpha-cli-name", "description": "cfg", "tools": []}))
+        "name": "alpha-cli-name", "description": "cfg", "tools": []}), encoding="utf-8")
     scripts = ecosystem.agents_dir / "scripts"
     install_python_runners(scripts)
     for f in ("run-agent.sh", "run-scheduled.sh"):  # force the .py family on POSIX too
@@ -204,7 +204,7 @@ def test_run_action_python_runner_captures_exit_output_status(
     runner, capture, adhoc = _run_fixture_agent(client, ecosystem, tmp_path, monkeypatch)
     assert runner.returncode == 3, "the runner must return the agent's exit code"
 
-    seen = json.loads(capture.read_text())
+    seen = json.loads(capture.read_text(encoding="utf-8"))
     assert seen["argv"] == ["chat", "--agent", "alpha-cli-name", "--no-interactive", "run"]
 
     conn = sqlite3.connect(ecosystem.db_path)  # the runs.db the dashboard reads
@@ -234,7 +234,7 @@ def test_windows_run_action_releases_handle_and_leaves_no_process(
                                             exit_code=0)
     assert runner.returncode == 0
     pid = runner.pid
-    seen = json.loads(capture.read_text())
+    seen = json.loads(capture.read_text(encoding="utf-8"))
     del runner
     gc.collect()
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)

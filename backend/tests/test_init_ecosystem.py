@@ -45,7 +45,7 @@ def _fake_kiro_cli(bin_dir: Path, capture: Path) -> None:
     fake = bin_dir / "kiro-cli"
     fake.write_text(
         "#!/usr/bin/env bash\n"
-        f'printf "%s\\n" "$@" > "{capture}"\n')
+        f'printf "%s\\n" "$@" > "{capture}"\n', encoding="utf-8")
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
 
 
@@ -77,7 +77,7 @@ def test_scaffolded_runner_does_not_duplicate_no_interactive(scaffolded, tmp_pat
     assert r.returncode == 0, r.stderr
     assert capture.exists(), "kiro-cli was never invoked"
 
-    argv = capture.read_text().splitlines()
+    argv = capture.read_text(encoding="utf-8").splitlines()
     assert argv.count("--no-interactive") == 1, argv
     # the rest of the contract still holds
     assert argv[:3] == ["chat", "--agent", "alpha-cli-name"], argv
@@ -101,7 +101,7 @@ def test_scaffolded_runner_is_non_interactive_even_without_caller_flags(scaffold
              "DASHBOARD_DIR": str(tmp_path / "no-dashboard")},
         capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
-    argv = capture.read_text().splitlines()
+    argv = capture.read_text(encoding="utf-8").splitlines()
     assert argv.count("--no-interactive") == 1, argv
 
 
@@ -118,13 +118,13 @@ def test_rerun_never_overwrites_either_family(scaffolded):
     edited = {f: f"# my edit to {f}\n" for f in
               ("run-agent.sh", "run-scheduled.sh", "run-agent.py", "run-scheduled.py")}
     for f, body in edited.items():
-        (scaffolded / "scripts" / f).write_text(body)
+        (scaffolded / "scripts" / f).write_text(body, encoding="utf-8")
     r = subprocess.run([str(INIT_ECOSYSTEM), "--runners"],
                        env={**os.environ, "DASHBOARD_AGENTS_DIR": str(scaffolded)},
                        capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     for f, body in edited.items():
-        assert (scaffolded / "scripts" / f).read_text() == body, f
+        assert (scaffolded / "scripts" / f).read_text(encoding="utf-8") == body, f
         assert f"KEPT    scripts/{f}" in r.stdout
 
 
@@ -136,7 +136,7 @@ def test_scaffolded_sh_runners_record_into_the_state_root(scaffolded, tmp_path, 
     import sqlite3
 
     agents = scaffolded
-    (agents / "scripts" / "job.sh").write_text("#!/bin/sh\necho ran\nexit 3\n")
+    (agents / "scripts" / "job.sh").write_text("#!/bin/sh\necho ran\nexit 3\n", encoding="utf-8")
     (agents / "scripts" / "job.sh").chmod(0o755)
     state = tmp_path / ("private-state" if explicit else "agents-state")
     env = {**os.environ, "DASHBOARD_AGENTS_DIR": str(agents), "DASHBOARD_DIR": str(REPO_ROOT)}

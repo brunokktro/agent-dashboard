@@ -34,6 +34,7 @@ import asyncio
 import contextlib
 import http.client
 import json
+import logging
 import os
 import re
 import secrets
@@ -54,6 +55,7 @@ from . import proxy_auth
 from .config import APP_NAME_RE
 
 router = APIRouter(prefix="/api/pizza", tags=["pizza"])
+logger = logging.getLogger(__name__)
 _DEFAULT_URL = "http://127.0.0.1:7782"
 
 UI_PATH = "/api/pizza/ui/"
@@ -64,6 +66,7 @@ MAX_CONFIG_BYTES = 4096
 CONNECT_TIMEOUT = 2.0
 READ_TIMEOUT = 30.0
 STREAM_IDLE_TIMEOUT = 60.0            # the sidecar heartbeats every 15 s
+READER_JOIN_TIMEOUT = 5.0             # a shut-down reader wakes in milliseconds
 TOKEN_TTL = 30.0
 
 
@@ -379,15 +382,22 @@ class _Upstream:
                  sock: socket.socket | None) -> None:
         self.conn, self.resp, self.sock = conn, resp, sock
 
+    def shutdown(self) -> None:
+        """End the exchange on the wire without blocking: the sidecar sees the
+        close, and a reader thread blocked in ``recv`` wakes up. Safe from the
+        event loop, because it never touches the buffered response file, whose
+        lock a blocked reader holds."""
+        if self.sock is not None:
+            with contextlib.suppress(OSError):
+                self.sock.shutdown(socket.SHUT_RDWR)
+
     def close(self) -> None:
         """Close for real, even while a reader thread is blocked on the socket.
 
         ``close`` alone does not wake a thread blocked in ``recv`` everywhere;
         ``shutdown`` does, so a relay never outlives the browser.
         """
-        if self.sock is not None:
-            with contextlib.suppress(OSError):
-                self.sock.shutdown(socket.SHUT_RDWR)
+        self.shutdown()
         with contextlib.suppress(OSError, AttributeError):
             self.resp.close()
         with contextlib.suppress(OSError):
@@ -484,7 +494,78 @@ def _held_suffix(buf: bytes, forms: tuple[bytes, ...]) -> int:
     return held
 
 
-async def _relay(request: Request, up: _Upstream, forms: tuple[bytes, ...]):
+class _EventStream:
+    """One relayed event stream: its upstream and its reader thread, released once.
+
+    The response owns this, not the body generator. Starlette sends the status
+    line BEFORE it first iterates the body, so a browser that leaves in between
+    cancels a generator that never started, and its ``finally`` never runs: the
+    upstream stayed open until the idle timeout (1 of 45 on the Windows runner).
+    """
+
+    def __init__(self, up: _Upstream) -> None:
+        self.up = up
+        self.reader: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._released = False
+
+    def start_reader(self, loop: asyncio.AbstractEventLoop, queue: asyncio.Queue) -> None:
+        with self._lock:
+            if self._released:
+                return
+            self.reader = threading.Thread(target=_reader, args=(self.up, loop, queue),
+                                           name="pizza-sse-reader", daemon=True)
+            self.reader.start()
+
+    def release(self) -> threading.Thread | None:
+        """Release the upstream now, without ever blocking the caller.
+
+        The socket is shut down here (non-blocking, wakes the reader); joining
+        the reader and closing the buffered response happen on a short-lived
+        closer thread, bounded by ``READER_JOIN_TIMEOUT``. Idempotent: returns
+        the closer on the first call, ``None`` after.
+        """
+        with self._lock:
+            if self._released:
+                return None
+            self._released = True
+        self.up.shutdown()
+        closer = threading.Thread(target=self._finish, name="pizza-sse-closer", daemon=True)
+        closer.start()
+        return closer
+
+    def _finish(self) -> None:
+        reader = self.reader
+        if reader is not None:
+            reader.join(READER_JOIN_TIMEOUT)
+            if reader.is_alive():
+                # Closing the response now would block on the buffer lock the
+                # reader holds. The socket is already shut down, so the sidecar
+                # has seen the close; the socket timeout bounds the thread.
+                logger.warning("pizza event-stream reader still running %.0fs after "
+                               "shutdown; leaving it to its socket timeout",
+                               READER_JOIN_TIMEOUT)
+                return
+        self.up.close()
+
+
+class _EventStreamResponse(StreamingResponse):
+    """A StreamingResponse that releases its upstream however it ends,
+    including a disconnect before the body generator ever started."""
+
+    def __init__(self, stream: _EventStream, content, **kwargs) -> None:
+        self._stream = stream
+        super().__init__(content, **kwargs)
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._stream.release()   # synchronous and non-blocking: no await to cancel
+
+
+async def _relay(request: Request, up: _Upstream, forms: tuple[bytes, ...],
+                 stream: _EventStream | None = None):
     """Relay an event stream until it ends, the browser leaves, or the bearer shows up.
 
     The browser is checked between chunks and at least every half second; when
@@ -493,10 +574,10 @@ async def _relay(request: Request, up: _Upstream, forms: tuple[bytes, ...]):
     never partly sent: bytes that could begin it are held until the next chunk
     decides, and are dropped if the stream ends or the bearer completes.
     """
+    stream = stream or _EventStream(up)
     pending = b""
     queue: asyncio.Queue[bytes] = asyncio.Queue()
-    threading.Thread(target=_reader, args=(up, asyncio.get_running_loop(), queue),
-                     name="pizza-sse-reader", daemon=True).start()
+    stream.start_reader(asyncio.get_running_loop(), queue)
     try:
         while True:
             try:
@@ -518,7 +599,7 @@ async def _relay(request: Request, up: _Upstream, forms: tuple[bytes, ...]):
             if await request.is_disconnected():
                 return
     finally:
-        up.close()
+        stream.release()
 
 
 async def _request_body(request: Request) -> bytes | None:
@@ -592,8 +673,10 @@ async def ui_proxy(request: Request, path: str = "") -> Response:
         if up.sock is not None:
             with contextlib.suppress(OSError):
                 up.sock.settimeout(STREAM_IDLE_TIMEOUT)
-        return StreamingResponse(_relay(request, up, forms), status_code=status,
-                                 headers={**kept, "Cache-Control": "no-cache", **_security()})
+        stream = _EventStream(up)
+        return _EventStreamResponse(stream, _relay(request, up, forms, stream),
+                                    status_code=status,
+                                    headers={**kept, "Cache-Control": "no-cache", **_security()})
 
     try:
         data = await run_in_threadpool(_read_capped, resp)

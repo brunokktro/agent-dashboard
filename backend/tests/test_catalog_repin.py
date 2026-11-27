@@ -8,7 +8,6 @@ open PR's head that follows its branch, as on GitHub.
 from __future__ import annotations
 
 import base64
-import contextlib
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -566,7 +565,7 @@ def test_make_release_tag_preflight_accepts_new_or_same_commit(tags, want):
 
 def test_make_release_checks_the_tag_before_any_write():
     """Structural: in main(), the tag preflight precedes the first POST."""
-    src = (BIN / "make-release").read_text()
+    src = (BIN / "make-release").read_text(encoding="utf-8")
     body = src[src.index("def main()"):src.index("def catalog_dry_run(")]
     assert body.index("tag_preflight(") < body.index('"POST"')
 
@@ -605,32 +604,61 @@ class _GitHubForMain:
         raise SystemExit(f"test stops at {method} {path}")
 
 
-def _drive_main(monkeypatch, remote_tree: str) -> list:
+LOCAL_TREE = "f" * 40
+
+
+def _release_checkout(root: Path) -> Path:
+    """A self-contained checkout for main(): app.json plus built bundles.
+
+    The real ``frontend/dist`` and ``ui/dist`` are gitignored build output, so a
+    CI checkout has none and main() would stop at "missing build output" before
+    reaching the GitHub preflights this test exists to exercise.
+    """
+    (root / "app.json").write_text((BIN.parent / "app.json").read_text(encoding="utf-8"),
+                                   encoding="utf-8")
+    for rel, name in (("frontend/dist", "index.html"), ("ui/dist", "ui.js")):
+        (root / rel).mkdir(parents=True)
+        (root / rel / name).write_text(f"built {rel}\n", encoding="utf-8")
+    return root
+
+
+def _drive_main(monkeypatch, tmp_path: Path, remote_tree: str) -> tuple[list, str]:
+    """Run main() against a fake GitHub whose origin/main tree is ``remote_tree``
+    and a local checkout whose ``HEAD^{tree}`` is LOCAL_TREE. Returns the remote
+    writes and the message main() exited with."""
     mr = load_make_release()
     gh = _GitHubForMain(mr, remote_tree)
+    monkeypatch.setattr(mr, "REPO_DIR", _release_checkout(tmp_path))
     monkeypatch.setattr(mr.urllib.request, "urlopen", gh)
     monkeypatch.setattr(mr, "token", lambda: "t")
     monkeypatch.setattr(mr, "stage_and_scan", lambda *a, **k: None)
     monkeypatch.setattr(mr, "origin_slug", lambda: "o/r")
-    local = {"HEAD": "9" * 40, "HEAD^{tree}": "f" * 40}
+    local = {"HEAD": "9" * 40, "HEAD^{tree}": LOCAL_TREE}
     monkeypatch.setattr(mr, "git", lambda *a: local[a[-1]])
     monkeypatch.setattr(mr.subprocess, "run", lambda *a, **k: type("P", (), {"returncode": 0})())
     monkeypatch.setattr(sys, "argv", ["make-release", "--no-build", "--no-catalog"])
-    with contextlib.suppress(SystemExit):
+    with pytest.raises(SystemExit) as stop:
         mr.main()
-    return gh.writes
+    return gh.writes, str(stop.value)
 
 
-def test_make_release_refuses_when_origin_main_lacks_the_local_source(monkeypatch):
+def test_make_release_refuses_when_origin_main_lacks_the_local_source(monkeypatch, tmp_path):
     """Regression (verify-fixes, 3.4.0): with origin/main still on the previous
     release, main() used to warn, publish, and tag the OLD source as the new
-    version. It must stop before the first write."""
-    assert _drive_main(monkeypatch, remote_tree="e" * 40) == []
+    version. It must stop at the source preflight, before the first write."""
+    writes, stop = _drive_main(monkeypatch, tmp_path, remote_tree="e" * 40)
+    assert writes == []
+    assert "does not contain the local source" in stop and "No remote write" in stop
 
 
-def test_make_release_publishes_and_tags_when_the_trees_match(monkeypatch):
-    """Control: same tree (pushed, or a parallel history) still publishes and tags."""
-    writes = _drive_main(monkeypatch, remote_tree="f" * 40)
-    tags = [b["ref"] for m, p, b in writes if p.endswith("/git/refs") and b
-            and b["ref"].startswith("refs/tags/")]
-    assert tags == [f"refs/tags/v{json.loads((BIN.parent / 'app.json').read_text())['version']}"]
+def test_make_release_publishes_and_tags_when_the_trees_match(monkeypatch, tmp_path):
+    """Control: origin/main holds the local source tree (pushed, or a parallel
+    history), so main() passes both preflights, publishes every bundle file on
+    the release branch and tags the version."""
+    writes, stop = _drive_main(monkeypatch, tmp_path, remote_tree=LOCAL_TREE)
+    assert "test stops at GET" in stop          # ran past the writes into verification
+    blobs = [p for m, p, _ in writes if p.endswith("/git/blobs")]
+    assert len(blobs) == 2
+    refs = [b["ref"] for m, p, b in writes if p.endswith("/git/refs") and b]
+    version = json.loads((BIN.parent / "app.json").read_text(encoding="utf-8"))["version"]
+    assert refs == ["refs/heads/release", f"refs/tags/v{version}"]

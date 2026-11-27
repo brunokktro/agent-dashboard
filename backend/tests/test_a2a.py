@@ -73,7 +73,7 @@ def queue_item(path: Path, ident: str, *, a2a: bool = True, agent: str = "beta-a
             "timeout_sec": 600,
             "acceptance_pattern": None,
         }
-    path.write_text(json.dumps(item, indent=2))
+    path.write_text(json.dumps(item, indent=2), encoding="utf-8")
 
 
 @pytest.fixture()
@@ -129,7 +129,7 @@ def a2a_env(tmp_path: Path) -> Settings:
          "status": "done", "result": "second event wins"},
     ]
     (agents / "shared-memory" / "handoffs.jsonl").write_text(
-        "".join(json.dumps(row) + "\n" for row in handoffs))
+        "".join(json.dumps(row) + "\n" for row in handoffs), encoding="utf-8")
 
     discoveries = [
         {"ts": iso(t - timedelta(hours=3)), "from": "meta-agent",
@@ -145,11 +145,11 @@ def a2a_env(tmp_path: Path) -> Settings:
          "topic": "expired-topic", "content": "should be filtered", "ttl_days": 1},
     ]
     (agents / "shared-memory" / "discoveries.jsonl").write_text(
-        "".join(json.dumps(row) + "\n" for row in discoveries))
+        "".join(json.dumps(row) + "\n" for row in discoveries), encoding="utf-8")
 
     # consumer-agent acked through the SECOND discovery, so it is 1 behind.
     (state / "shared-memory" / "discovery-watermarks.json").write_text(
-        json.dumps({"consumer-agent": iso(t - timedelta(hours=2))}, indent=2))
+        json.dumps({"consumer-agent": iso(t - timedelta(hours=2))}, indent=2), encoding="utf-8")
 
     q = state / "queue"
     queue_item(q / "done" / "h-done.json", "h-done")
@@ -224,7 +224,8 @@ def _reimplementation_hits(source: str) -> list[str]:
 
 def test_no_local_reimplementation_of_a2a_parsing():
     """Guards the requirement itself: no third parser in the dashboard."""
-    source = (Path(__file__).resolve().parents[1] / "src" / "dashboard" / "a2a.py").read_text()
+    source = (Path(__file__).resolve().parents[1] / "src" / "dashboard" / "a2a.py").read_text(
+        encoding="utf-8")
     assert _reimplementation_hits(source) == [], (
         "a2a.py appears to parse A2A data itself; parsing must be delegated to the "
         "canonical scripts")
@@ -283,7 +284,7 @@ def test_queue_counters_count_only_a2a_items(a2a_client: TestClient):
 
 def test_queue_counters_tolerate_corrupt_and_missing(a2a_env: Settings):
     queue = A2APaths(a2a_env).queue
-    (queue / "pending" / "broken.json").write_text("{not json")
+    (queue / "pending" / "broken.json").write_text("{not json", encoding="utf-8")
     (queue / "running").rmdir()
     payload = build_payload(a2a_env)
     assert payload["queue"]["counts"]["pending"] == 1   # corrupt skipped, not fatal
@@ -359,7 +360,7 @@ def test_expired_discovery_is_filtered_by_canonical_ttl(a2a_client: TestClient):
 
 def test_discovery_audience_and_truncation(a2a_env: Settings):
     long = "x" * 2000
-    with A2APaths(a2a_env).discoveries.open("a") as fh:
+    with A2APaths(a2a_env).discoveries.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps({"ts": iso(now()), "from": "a", "topic": "long",
                              "content": long, "ttl_days": 30}) + "\n")
     items = {d["topic"]: d for d in build_payload(a2a_env)["discoveries"]["items"]}
@@ -391,7 +392,7 @@ def test_addressed_consumer_without_cursor_is_visible(a2a_client: TestClient):
 
 
 def test_corrupt_watermark_file_degrades_to_empty(a2a_env: Settings):
-    A2APaths(a2a_env).watermarks.write_text("{ broken")
+    A2APaths(a2a_env).watermarks.write_text("{ broken", encoding="utf-8")
     payload = build_payload(a2a_env)
     marks = {w["consumer"]: w for w in payload["watermarks"]}
     assert marks["consumer-agent"]["never_acked"] is True, "unreadable cursor != acked"
@@ -428,7 +429,7 @@ def test_reader_edit_invalidates_the_module_cache(a2a_env: Settings):
 
     first = canonical(a2a_env, "handoffs")
     path = a2a_env.scripts_dir / CANONICAL_SCRIPTS["handoffs"]
-    path.write_text(path.read_text() + "\nSENTINEL = 42\n")
+    path.write_text(path.read_text(encoding="utf-8") + "\nSENTINEL = 42\n", encoding="utf-8")
     second = canonical(a2a_env, "handoffs")
     assert getattr(second, "SENTINEL", None) == 42
     assert first is not second
@@ -449,10 +450,10 @@ def test_worker_health_uses_latest_cycle_after_error(tmp_path: Path) -> None:
     logs.mkdir(parents=True)
     (logs / "a2a-queue-worker-2026-09-17.log").write_text(
         "2026-09-17T20:00:00-03:00 END started=0\n"
-    )
+    , encoding="utf-8")
     (logs / "supervisor.log").write_text(
         "2026-09-17 18:15:55,020 WARNING A2A_DRAIN: worker error=timed out after 15 seconds\n"
-    )
+    , encoding="utf-8")
 
     status = worker_health(Settings(agents_dir=agents))
 
@@ -466,5 +467,5 @@ def test_worker_health_uses_latest_cycle_after_error(tmp_path: Path) -> None:
 
     (logs / "supervisor.log").write_text(
         "2026-09-17 20:15:55,020 WARNING A2A_DRAIN: worker error=new timeout\n"
-    )
+    , encoding="utf-8")
     assert worker_health(Settings(agents_dir=agents))["healthy"] is False

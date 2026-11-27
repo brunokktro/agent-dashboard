@@ -27,16 +27,18 @@ def notes(ecosystem):
     (base / "done").mkdir(parents=True)
     rn.mkdir()
     (rn / "applied").mkdir()
-    (base / "still-open.md").write_text(ITEM.format(t="Still open"))
-    (base / "done" / "shipped.md").write_text(ITEM.format(t="Shipped"))
-    (base / "done" / "shipped-asking.md").write_text(ITEM.format(t="Shipped, asking"))
-    (rn / "still-open.md").write_text(NOTE.format(f="still-open.md", extra=""))
-    (rn / "shipped.md").write_text(NOTE.format(f="shipped.md", extra=""))
-    (rn / "gone.md").write_text(NOTE.format(f="gone.md", extra=""))
+    (base / "still-open.md").write_text(ITEM.format(t="Still open"), encoding="utf-8")
+    (base / "done" / "shipped.md").write_text(ITEM.format(t="Shipped"), encoding="utf-8")
+    (base / "done" / "shipped-asking.md").write_text(ITEM.format(t="Shipped, asking"),
+                                                     encoding="utf-8")
+    (rn / "still-open.md").write_text(NOTE.format(f="still-open.md", extra=""), encoding="utf-8")
+    (rn / "shipped.md").write_text(NOTE.format(f="shipped.md", extra=""), encoding="utf-8")
+    (rn / "gone.md").write_text(NOTE.format(f="gone.md", extra=""), encoding="utf-8")
     (rn / "shipped-asking.md").write_text(
-        NOTE.format(f="shipped-asking.md", extra="decision-pending: bruno\n"))
+        NOTE.format(f="shipped-asking.md", extra="decision-pending: bruno\n"), encoding="utf-8")
     # history below the top level is not a review note of the column
-    (rn / "applied" / "old-20260101T000000Z.md").write_text(NOTE.format(f="old.md", extra=""))
+    (rn / "applied" / "old-20260101T000000Z.md").write_text(NOTE.format(f="old.md", extra=""),
+                                                            encoding="utf-8")
     return rn
 
 
@@ -64,7 +66,8 @@ def test_notes_are_classified_by_stem_and_split(client, notes):
 def test_negative_control_same_closed_note_without_marker_is_archived(client, notes):
     """The marker is what moves shipped-asking: drop it and the note is plain history.
     Without this pairing the split could be keyed on anything else and still pass."""
-    (notes / "shipped-asking.md").write_text(NOTE.format(f="shipped-asking.md", extra=""))
+    (notes / "shipped-asking.md").write_text(NOTE.format(f="shipped-asking.md", extra=""),
+                                             encoding="utf-8")
     rn = client.get("/api/backlog").json()["review_notes"]
     assert {i["file"] for i in rn["archived"]} == {"shipped.md", "shipped-asking.md"}
     assert rn["counts"]["decision_pending"] == 0
@@ -94,7 +97,8 @@ def test_negative_control_same_closed_note_without_marker_is_archived(client, no
     ("## Decisa\u0303o pendente\n\nA?\n", True),
 ])
 def test_decision_heading_marker(client, notes, body, pending):
-    (notes / "shipped.md").write_text(NOTE.format(f="shipped.md", extra="") + "\n" + body)
+    (notes / "shipped.md").write_text(NOTE.format(f="shipped.md", extra="") + "\n" + body,
+                                      encoding="utf-8")
     rn = client.get("/api/backlog").json()["review_notes"]
     files = {i["file"] for i in rn["visible"]}
     assert ("shipped.md" in files) is pending
@@ -105,7 +109,7 @@ def test_decision_heading_marker(client, notes, body, pending):
 ])
 def test_frontmatter_marker_value(client, notes, value, pending):
     (notes / "shipped.md").write_text(
-        NOTE.format(f="shipped.md", extra=f"decision-pending: {value}\n"))
+        NOTE.format(f="shipped.md", extra=f"decision-pending: {value}\n"), encoding="utf-8")
     files = {i["file"] for i in client.get("/api/backlog").json()["review_notes"]["visible"]}
     assert ("shipped.md" in files) is pending
 
@@ -113,7 +117,8 @@ def test_frontmatter_marker_value(client, notes, value, pending):
 def test_running_and_failed_items_keep_their_note_open(client, notes):
     base = notes.parent
     (base / "still-open.md").write_text(
-        ITEM.format(t="Still open").replace("autonomy: review", "autonomy: auto\nstate: failed"))
+        ITEM.format(t="Still open").replace("autonomy: review", "autonomy: auto\nstate: failed"),
+        encoding="utf-8")
     visible = _by_file(client.get("/api/backlog").json()["review_notes"]["visible"])
     assert visible["still-open.md"]["status"] == "open"
 
