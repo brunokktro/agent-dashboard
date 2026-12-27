@@ -110,8 +110,10 @@ bin/catalog-repin --version X.Y.Z --ref <release sha> [--dry-run]  # (re)run onl
 
 Before any GitHub write, `make-release` mounts `main` plus both fresh bundles, validates the
 required entry points, runs `bin/scan-release` positive controls, then scans both the mounted tree
-and a tar archive of it. Site-specific customer names can be supplied without committing them via
-`RELEASE_DENY_TERMS_FILE=/path/to/terms`.
+and a tar archive of it. The staged manifest drops `setup.onEnable` / `onEnableTimeout`: the
+release already carries the bundles, and KiroCrew refuses lifecycle hooks on native Windows, so
+the source-only build hook must not block enabling a release there. Site-specific customer names
+can be supplied without committing them via `RELEASE_DENY_TERMS_FILE=/path/to/terms`.
 
 **Release process**, so every version stays traceable:
 

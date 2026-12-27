@@ -549,6 +549,21 @@ class _Api:
         return None
 
 
+def test_release_manifest_omits_source_only_enable_hook():
+    """The release ships prebuilt bundles; its manifest must not require the
+    source-only build hook, which KiroCrew cannot run on native Windows."""
+    mr = load_make_release()
+    source = json.loads((BIN.parent / "app.json").read_text(encoding="utf-8"))
+    assert source["setup"]["onEnable"]
+
+    released = mr.release_manifest(json.loads(json.dumps(source)))
+
+    assert "onEnable" not in released["setup"]
+    assert "onEnableTimeout" not in released["setup"]
+    assert released["setup"]["configSchema"] == source["setup"]["configSchema"]
+    assert json.loads(mr.release_manifest_bytes(source)) == released
+
+
 def test_make_release_aborts_when_the_version_tag_is_on_another_commit():
     mr = load_make_release()
     api = _Api({f"v{VERSION}": "c" * 40})
@@ -657,8 +672,16 @@ def test_make_release_publishes_and_tags_when_the_trees_match(monkeypatch, tmp_p
     the release branch and tags the version."""
     writes, stop = _drive_main(monkeypatch, tmp_path, remote_tree=LOCAL_TREE)
     assert "test stops at GET" in stop          # ran past the writes into verification
-    blobs = [p for m, p, _ in writes if p.endswith("/git/blobs")]
-    assert len(blobs) == 2
+    blobs = [b for m, p, b in writes if p.endswith("/git/blobs")]
+    assert len(blobs) == 3
+    published = []
+    for body in blobs:
+        raw = base64.b64decode(body["content"])
+        if raw.lstrip().startswith(b"{"):
+            published.append(json.loads(raw))
+    manifest = next(item for item in published if "setup" in item)
+    assert "onEnable" not in manifest["setup"]
+    assert "onEnableTimeout" not in manifest["setup"]
     refs = [b["ref"] for m, p, b in writes if p.endswith("/git/refs") and b]
     version = json.loads((BIN.parent / "app.json").read_text(encoding="utf-8"))["version"]
     assert refs == ["refs/heads/release", f"refs/tags/v{version}"]

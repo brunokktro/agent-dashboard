@@ -70,6 +70,27 @@ def token() -> str:
     sys.exit(f"no GitHub token: set GITHUB_TOKEN or write it to {SECRETS_ENV}")
 
 
+def release_manifest(manifest: dict) -> dict:
+    """Return the manifest the release branch ships.
+
+    A release tree already carries ``frontend/dist`` and ``ui/dist``, so the
+    source tree's ``onEnable`` bundle-builder has nothing to do there. KiroCrew
+    refuses lifecycle hooks on native Windows, where this app otherwise runs,
+    so leaving the hook in the release manifest makes Enable fail there. Source
+    installs keep the hook: a source checkout can still be missing a bundle.
+    """
+    setup = manifest.get("setup")
+    if isinstance(setup, dict):
+        setup.pop("onEnable", None)
+        setup.pop("onEnableTimeout", None)
+    return manifest
+
+
+def release_manifest_bytes(manifest: dict) -> bytes:
+    """The release ``app.json`` bytes, without the source-only enable hook."""
+    return (json.dumps(release_manifest(manifest), indent=2, ensure_ascii=False) + "\n").encode()
+
+
 def stage_and_scan(head: str, files: list[Path], output: Path | None) -> None:
     """Mount the exact release tree, scan it, and optionally preserve a copy."""
     scanner = REPO_DIR / "bin" / "scan-release"
@@ -102,7 +123,9 @@ def stage_and_scan(head: str, files: list[Path], output: Path | None) -> None:
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, destination)
 
-        manifest = json.loads((stage / "app.json").read_text(encoding="utf-8"))
+        manifest_path = stage / "app.json"
+        manifest = release_manifest(json.loads(manifest_path.read_text(encoding="utf-8")))
+        manifest_path.write_bytes(release_manifest_bytes(manifest))
         required = (
             stage / manifest["backend"]["entryPoint"],
             stage / "ui" / manifest["ui"]["entry"],
@@ -260,6 +283,13 @@ def main() -> int:
     tag_state = tag_preflight(api, slug, version, remote_head)   # before the first write
 
     entries = []
+    # The release manifest is sanitized: the source-only onEnable hook must not
+    # reach the release branch (see release_manifest).
+    manifest = json.loads((REPO_DIR / "app.json").read_text(encoding="utf-8"))
+    blob = api(f"/repos/{slug}/git/blobs", "POST",
+               {"content": base64.b64encode(release_manifest_bytes(manifest)).decode(),
+                "encoding": "base64"})
+    entries.append({"path": "app.json", "mode": "100644", "type": "blob", "sha": blob["sha"]})
     for p in sorted(files):
         blob = api(f"/repos/{slug}/git/blobs", "POST",
                    {"content": base64.b64encode(p.read_bytes()).decode(),
